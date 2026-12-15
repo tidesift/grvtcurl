@@ -371,10 +371,17 @@ mod alloc_tests {
       Decimal::from_str("68900.5").unwrap(),
       false,
     );
+    #[cfg(target_has_atomic = "ptr")]
+    let legs = ThinVec::from_slice(&[leg]);
+    #[cfg(not(target_has_atomic = "ptr"))]
+    let legs = {
+      let _ = leg;
+      ThinVec::empty()
+    };
     let plain_order = Order::new(
       SubAccountId::new(8_289_849_667_772_468),
       TimeInForce::GoodTillTime,
-      ThinVec::from_slice(&[leg]),
+      legs,
       sig,
       OrderMetadata::new(ClientOrderId::from_static("23042")),
     );
@@ -492,7 +499,7 @@ mod serde_alloc_tests {
       auth::{ApiKeyLoginRequest, WalletLoginRequest},
       market::{
         AllInstrumentsRequest, Currency, FundingRate, Instrument, Kline, KlineRequest, MiniTicker,
-        OrderBook, PublicTrade, Ticker,
+        PublicTrade, Ticker,
         lite::{LiteMiniTicker, LiteOrderBook, LiteResultEnvelope, LiteTicker},
       },
       trading::{
@@ -506,9 +513,14 @@ mod serde_alloc_tests {
       },
     },
     ws::{
-      WsJsonRpcId, WsJsonRpcRequest, WsJsonRpcResponse, WsPushEnvelope, WsPushMessage, WsSelector,
-      WsSubscribeAck, WsSubscribeParams,
+      WsJsonRpcId, WsJsonRpcRequest, WsJsonRpcResponse, WsPushEnvelope, WsPushMessage,
+      WsSubscribeAck,
     },
+  };
+  #[cfg(target_has_atomic = "ptr")]
+  use crate::{
+    rest::market::OrderBook,
+    ws::{WsSelector, WsSubscribeParams},
   };
 
   #[test]
@@ -674,13 +686,17 @@ mod serde_alloc_tests {
       r#"{"et":"1797008271045564077","i":"BTC_USDT_Perp","b":[{"p":"92400.0","s":"2.5","no":3}],"a":[{"p":"92401.0","s":"1.5","no":2}]}"#,
     )
     .unwrap();
-    let full_book: OrderBook = lite_book.into_full();
-    assert_eq!(full_book.bids().len(), 1);
-    assert_eq!(full_book.bids()[0].num_orders(), 3);
-    assert_eq!(
-      full_book.asks()[0].price(),
-      Decimal::from_str("92401.0").unwrap()
-    );
+    assert_eq!(lite_book.bids().len(), 1);
+    #[cfg(target_has_atomic = "ptr")]
+    {
+      let full_book: OrderBook = lite_book.into_full();
+      assert_eq!(full_book.bids().len(), 1);
+      assert_eq!(full_book.bids()[0].num_orders(), 3);
+      assert_eq!(
+        full_book.asks()[0].price(),
+        Decimal::from_str("92401.0").unwrap()
+      );
+    }
 
     // PublicTrade with hyphenated trade_id and is_rpi.
     let trade: PublicTrade = serde_json::from_str(
@@ -995,22 +1011,6 @@ mod serde_alloc_tests {
     );
 
     // Subscribe request round-trip (normal + reversed key order + from_value).
-    let sub_req = WsJsonRpcRequest::subscribe(
-      WsJsonRpcId::new(1),
-      WsSubscribeParams::from_selectors(
-        WsStream::MiniSnapshot,
-        &[WsSelector::Rate(crate::ws::WsRateSelector::new(
-          InstrumentName::from_static("BTC_USDT_Perp"),
-          500,
-        ))],
-      ),
-    );
-    let sub_json = serde_json::to_string(&sub_req).unwrap();
-    assert_eq!(
-      serde_json::from_str::<WsJsonRpcRequest>(&sub_json).unwrap(),
-      sub_req
-    );
-
     let sub_reversed = r#"{
       "params": {"selectors": ["BTC_USDT_Perp@500"], "stream": "v1.mini.s"},
       "id": "1",
@@ -1018,12 +1018,32 @@ mod serde_alloc_tests {
       "jsonrpc": "2.0"
     }"#;
     let sub_rev_parsed: WsJsonRpcRequest = serde_json::from_str(sub_reversed).unwrap();
-    assert_eq!(sub_rev_parsed, sub_req);
+    assert_eq!(sub_rev_parsed.method(), WsMethod::Subscribe);
+    assert_eq!(sub_rev_parsed.id(), WsJsonRpcId::new(1));
     let sub_val: serde_json::Value = serde_json::from_str(sub_reversed).unwrap();
     assert_eq!(
       serde_json::from_value::<WsJsonRpcRequest>(sub_val).unwrap(),
-      sub_req
+      sub_rev_parsed
     );
+    #[cfg(target_has_atomic = "ptr")]
+    {
+      let sub_req = WsJsonRpcRequest::subscribe(
+        WsJsonRpcId::new(1),
+        WsSubscribeParams::from_selectors(
+          WsStream::MiniSnapshot,
+          &[WsSelector::Rate(crate::ws::WsRateSelector::new(
+            InstrumentName::from_static("BTC_USDT_Perp"),
+            500,
+          ))],
+        ),
+      );
+      let sub_json = serde_json::to_string(&sub_req).unwrap();
+      assert_eq!(
+        serde_json::from_str::<WsJsonRpcRequest>(&sub_json).unwrap(),
+        sub_req
+      );
+      assert_eq!(sub_rev_parsed, sub_req);
+    }
 
     // WS trading RPC request (cancel_all_orders) with params before method.
     let cancel_all_rev = r#"{
@@ -1235,5 +1255,33 @@ mod serde_alloc_tests {
     )
     .unwrap();
     assert_eq!(valid_b.fee_centibeeps(), Some(10));
+
+    // BuilderFeeSpec deserialization enforces try_new validation (negative, overflow, zero addr,
+    // and strict-serde unknown fields).
+    assert!(
+      serde_json::from_str::<BuilderFeeSpec>(
+        r#"{"builder":"0xAbC1230001230001230001230001230001230001","fee":"-0.01"}"#,
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<BuilderFeeSpec>(
+        r#"{"builder":"0xAbC1230001230001230001230001230001230001","fee":"500000.0"}"#,
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<BuilderFeeSpec>(
+        r#"{"builder":"0x0000000000000000000000000000000000000000","fee":"0.001"}"#,
+      )
+      .is_err()
+    );
+    let extra_builder = serde_json::from_str::<BuilderFeeSpec>(
+      r#"{"builder":"0xAbC1230001230001230001230001230001230001","fee":"0.001","extra":true}"#,
+    );
+    #[cfg(feature = "strict-serde")]
+    assert!(extra_builder.is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert_eq!(extra_builder.unwrap(), valid_b);
   }
 }

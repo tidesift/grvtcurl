@@ -1,0 +1,28 @@
+[package]
+name = "grvtcurl-proto"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/grvtcurl-proto"
+description = "Transport-blind Sans-I/O protocol layer for GRVT Exchange"
+keywords = ["grvt", "zksync", "dex", "sans-io", "protocol"]
+categories = ["api-bindings", "network-programming", "no-std"]
+
+[features]
+default = ["std"]
+alloc = ["grvtcurl-types/alloc"]
+std = ["grvtcurl-types/std"]
+serde = ["grvtcurl-types/serde"]
+strict-serde = ["serde", "grvtcurl-types/strict-serde"]
+
+[dependencies]
+grvtcurl-types.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

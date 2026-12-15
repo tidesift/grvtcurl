@@ -1,0 +1,61 @@
+<div align="center">
+
+<h1>grvtcurl</h1>
+
+[![GitHub][github-badge]][github-url]
+[![Crates.io][crates-badge]][crates-url]
+[![Docs.rs][docs-badge]][docs-url]
+[![CI][ci-badge]][ci-url]
+[![Coverage][codecov-badge]][codecov-url]
+[![License][license-badge]](#license)
+
+**A Sans-I/O GRVT API client family for Rust.**
+
+Pure `no_std` wire data models, transport-blind REST & WebSocket protocol and zkSync EIP-712 signing cores, pluggable HTTP & WebSocket drivers, and an optional CLI.
+
+</div>
+
+---
+
+## Introduction
+
+`grvtcurl` splits GRVT's wire models and protocol logic from I/O using a flat three-crate Sans-I/O
+workspace architecture covering hybrid CLOB + RFQ perpetuals across crypto, commodities, and equities, sub-accounts, Builder Fee orders, and session/EIP-712 signing:
+
+| Crate | Role |
+|-------|------|
+| [`grvtcurl`] | Umbrella facade re-exporting `grvtcurl-types` and `grvtcurl-proto`, plus future HTTP/WebSocket drivers and CLI |
+| [`grvtcurl-proto`] | Transport-blind Sans-I/O protocol core (endpoint resolution across Edge/MarketData/Trades hosts, typed full/lite REST codecs, cookie session lifecycle, WS state machines, and EIP-712 signing) |
+| [`grvtcurl-types`] | Pure `no_std` wire data models and `serde` / `strict-serde` codecs for GRVT's REST and WebSocket APIs |
+
+## Status
+
+**Pre-release (`0.0.1`).** Under active development; the public API may change before `1.0`.
+
+## MSRV
+
+MSRV: **1.95** (Edition 2024). The MSRV may be raised in a minor release.
+
+## License
+
+`grvtcurl` is under the terms of both the MIT license and the Apache License (Version 2.0).
+
+See [LICENSE-APACHE](LICENSE-APACHE), [LICENSE-MIT](LICENSE-MIT) for details.
+
+Copyright (c) 2026 TideSift Authors.
+
+[`grvtcurl`]: https://crates.io/crates/grvtcurl
+[`grvtcurl-proto`]: https://crates.io/crates/grvtcurl-proto
+[`grvtcurl-types`]: https://crates.io/crates/grvtcurl-types
+[github-badge]: https://img.shields.io/badge/github-tidesift%2Fgrvtcurl-581C87?style=flat-square&logo=github&logoColor=C084FC&labelColor=130E1F
+[crates-badge]: https://img.shields.io/crates/v/grvtcurl?style=flat-square&logo=rust&logoColor=C084FC&label=crates.io&labelColor=130E1F&color=9333EA
+[docs-badge]: https://img.shields.io/docsrs/grvtcurl?style=flat-square&logo=docsdotrs&logoColor=C084FC&label=docs.rs&labelColor=130E1F&color=7E22CE
+[ci-badge]: https://img.shields.io/github/actions/workflow/status/tidesift/grvtcurl/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=C084FC&label=ci&labelColor=130E1F
+[codecov-badge]: https://img.shields.io/codecov/c/github/tidesift/grvtcurl?style=flat-square&logo=codecov&logoColor=A855F7&label=coverage&labelColor=130E1F
+[license-badge]: https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-2F2046?style=flat-square&labelColor=130E1F
+
+[github-url]: https://github.com/tidesift/grvtcurl
+[crates-url]: https://crates.io/crates/grvtcurl
+[docs-url]: https://docs.rs/grvtcurl
+[ci-url]: https://github.com/tidesift/grvtcurl/actions/workflows/ci.yml
+[codecov-url]: https://app.codecov.io/gh/tidesift/grvtcurl

@@ -48,8 +48,7 @@ pub const PRICE_SCALE: i32 = 9;
 /// plain EIP-712 `Order` (`None`) vs. `OrderWithBuilderFee` (`Some`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct BuilderFeeSpec {
   /// Validated non-zero builder EVM address.
   builder: NonZeroAddress,
@@ -78,6 +77,25 @@ impl BuilderFeeSpec {
     self.fee.floor_scaled_u32(BUILDER_FEE_SCALE)
   }
 }
+
+#[cfg(feature = "serde")]
+const _: () = {
+  use serde::{Deserializer, de::Error as DeError};
+
+  #[derive(Deserialize)]
+  #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+  struct BuilderFeeSpecWire {
+    builder: NonZeroAddress,
+    fee: Decimal,
+  }
+
+  impl<'de> Deserialize<'de> for BuilderFeeSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      let wire = BuilderFeeSpecWire::deserialize(deserializer)?;
+      Self::try_new(wire.builder, wire.fee).map_err(D::Error::custom)
+    }
+  }
+};
 
 /// Wire EIP-712 secp256k1 ECDSA signature object attached to `WalletLogin`, `Order`, `Transfer`,
 /// `Withdrawal`, and `Vault` requests.

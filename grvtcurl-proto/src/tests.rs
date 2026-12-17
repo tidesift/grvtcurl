@@ -949,7 +949,10 @@ mod serde_tests {
       Some(WsEvent::SubscribeAck(_))
     ));
     let expected_sub = StreamSubscription::from_selector(WsStream::BookDelta, &sel);
-    assert_eq!(session.confirmed_subscriptions(), &[expected_sub.clone()]);
+    assert_eq!(
+      session.confirmed_subscriptions(),
+      core::slice::from_ref(&expected_sub)
+    );
 
     // Two push frames with a sequence gap -> emits SequenceGap then Push.
     session

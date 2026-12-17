@@ -47,8 +47,9 @@ fn core_network_headers_and_clock() {
   assert_eq!(headers.ratelimit_reset_secs(), Some(30));
 
   let mut clock = ClockOffsetTracker::new();
-  clock.record_sample(1_000, 1_120, 1_040);
+  assert_eq!(clock.adjust_from_server_time_ms(1_000, 1_100), 100);
   assert_eq!(clock.offset_ms(), 100);
+  assert_eq!(clock.adjusted_timestamp_ms(2_000), 2_100);
 
   let err = EndpointConfigError::new(
     EndpointUrlField::EdgeRest,

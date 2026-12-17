@@ -219,10 +219,7 @@ impl WsSession {
     stream: WsStream,
     selectors: Vec<Utf8Bytes>,
   ) -> WsSubscribeParams {
-    let mut rendered = ThinVec::new();
-    for sel in selectors {
-      rendered.push(sel);
-    }
+    let rendered = ThinVec::from(selectors);
     let mut params = WsSubscribeParams::new(stream, rendered);
     if self.config.use_global_sequence_number() {
       params = params.with_use_global_sequence_number(true);

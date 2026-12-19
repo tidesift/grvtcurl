@@ -141,7 +141,11 @@ fn login_response(cookie: &str, account_id: &str) -> RawHttpResponse {
 }
 
 fn valid_session(cookie: &str, account: &str) -> SessionCredentials {
-  SessionCredentials::new(cookie, AccountId::from(account), TimestampMs::new(i64::MAX))
+  SessionCredentials::new(
+    Utf8Bytes::copy_from_str(cookie),
+    AccountId::from(account),
+    TimestampMs::new(i64::MAX),
+  )
 }
 
 fn expired_session() -> SessionCredentials {

@@ -24,7 +24,7 @@ workspace architecture covering hybrid CLOB + RFQ perpetuals across crypto, comm
 
 | Crate | Role |
 |-------|------|
-| [`grvtcurl`] | Umbrella facade re-exporting `grvtcurl-types` and `grvtcurl-proto`, plus future HTTP/WebSocket drivers and CLI |
+| [`grvtcurl`] | Umbrella facade re-exporting `grvtcurl-types`, `grvtcurl-proto`, and optional `tidecurl-transport` sync/async HTTP (`ureq` / `reqwest`) and WebSocket JSON-RPC 2.0 (`tungstenite` / `tokio-tungstenite`) clients |
 | [`grvtcurl-proto`] | Transport-blind Sans-I/O protocol core (endpoint resolution across Edge/MarketData/Trades hosts, typed full/lite REST codecs, cookie session lifecycle, WS state machines, and EIP-712 signing) |
 | [`grvtcurl-types`] | Pure `no_std` wire data models and `serde` / `strict-serde` codecs for GRVT's REST and WebSocket APIs |
 

@@ -254,6 +254,177 @@ fn closed_enums_hosts_chain_ids_and_intervals() {
   assert_eq!(WsStream::from_str("v1.cancel").unwrap(), WsStream::Cancel);
 }
 
+#[test]
+fn core_decimal_ids_error_codes_and_closed_enum_coverage() {
+  // Decimal from_parts, abs, zero/deep-shift floor_scaled_u64, TryFrom<&str>, Add, Sub, From<int>.
+  let parts = Decimal::from_parts(12_345, 0, 0, false, 2);
+  assert_eq!(parts.to_string(), "123.45");
+  let neg_parts = Decimal::from_parts(500, 0, 0, true, 2);
+  assert_eq!(neg_parts.to_string(), "-5.00");
+  assert_eq!(neg_parts.abs(), Decimal::from_parts(500, 0, 0, false, 2));
+  assert!(neg_parts.is_negative());
+  assert!(Decimal::ZERO.is_zero());
+  assert_eq!(Decimal::ZERO.floor_scaled_u64(9), Some(0));
+  assert_eq!(
+    Decimal::from_str_exact("0.0000000001")
+      .unwrap()
+      .floor_scaled_u64(-30),
+    Some(0)
+  );
+  assert_eq!(Decimal::from(u64::MAX).floor_scaled_u64(9), None);
+  assert_eq!(Decimal::try_from("123.45").unwrap(), parts);
+  assert!(Decimal::try_from("bad").is_err());
+  assert_eq!(Decimal::ONE + Decimal::TEN, Decimal::from(11_u8));
+  assert_eq!(Decimal::TEN - Decimal::ONE, Decimal::from(9_u16));
+  assert_eq!(
+    Decimal::TEN.checked_div(Decimal::from(2_u32)),
+    Some(Decimal::from(5_i8))
+  );
+  assert_eq!(
+    Decimal::from(1_i16) + Decimal::from(2_i32),
+    Decimal::from(3_i64)
+  );
+  assert_eq!(Decimal::from(4_u64).to_string(), "4");
+
+  // ErrorCode constructors, conversions, Display, and auth checks.
+  let code = ErrorCode::new(1003);
+  assert_eq!(code, ErrorCode::from(1003_i32));
+  assert_eq!(i32::from(code), 1003_i32);
+  assert_eq!(code.to_string(), "1003");
+  assert!(ErrorCode::HTTP_UNAUTHORIZED.is_auth_error());
+  assert!(ErrorCode::FORBIDDEN.is_auth_error());
+  assert!(!ErrorCode::NOT_FOUND.is_auth_error());
+
+  // int_id_newtype! and str_int_id_newtype! conversions, Display, and FromStr.
+  let nonce = Nonce::from(7_u32);
+  assert_eq!(u32::from(nonce), 7_u32);
+  assert_eq!(nonce.to_string(), "7");
+  assert_eq!(Nonce::from_str("7").unwrap(), nonce);
+  assert!(Nonce::from_str("nope").is_err());
+
+  let cid = CurrencyId::from(3_u8);
+  assert_eq!(u8::from(cid), 3_u8);
+  assert_eq!(cid.to_string(), "3");
+  assert_eq!(CurrencyId::from_str("3").unwrap(), CurrencyId::USDT);
+
+  let sub = SubAccountId::from(42_u64);
+  assert_eq!(u64::from(sub), 42_u64);
+  let seq = SequenceNumber::from(5_u64);
+  assert_eq!(u64::from(seq), 5_u64);
+  assert_eq!(seq.to_string(), "5");
+  assert_eq!(SequenceNumber::from_str("5").unwrap(), seq);
+
+  // TimestampNs & TimestampMs conversions, Display, FromStr, and overflow bounds.
+  let ns = TimestampNs::from(123_i64);
+  assert_eq!(i64::from(ns), 123_i64);
+  assert_eq!(ns.to_string(), "123");
+  assert_eq!(TimestampNs::new(i64::MAX).checked_add_nanos(1), None);
+  assert_eq!(TimestampNs::new(i64::MIN).checked_sub_nanos(1), None);
+
+  let ms = TimestampMs::from(2_500_i64);
+  assert_eq!(i64::from(ms), 2_500_i64);
+  assert_eq!(ms.as_secs_trunc(), 2);
+  assert!(!ms.is_zero());
+  assert!(TimestampMs::ZERO.is_zero());
+  assert_eq!(ms.to_string(), "2500");
+  assert_eq!(TimestampMs::from_str("2500").unwrap(), ms);
+  assert!(TimestampMs::from_str("bad").is_err());
+
+  // Closed enum full variant coverage + closed_str_enum_impls! traits.
+  for (wire, env) in [
+    ("PROD", Environment::Mainnet),
+    ("TESTNET", Environment::Testnet),
+    ("STAGING", Environment::Staging),
+    ("DEV", Environment::Dev),
+  ] {
+    assert_eq!(Environment::from_str(wire).unwrap(), env);
+    assert_eq!(Environment::try_from(wire).unwrap(), env);
+    assert_eq!(env.as_ref(), wire);
+    assert!(!env.edge_host().is_empty());
+    assert!(!env.market_data_host().is_empty());
+    assert!(!env.trades_host().is_empty());
+    assert!(!env.market_data_ws_url().is_empty());
+    assert!(!env.trades_ws_url().is_empty());
+    assert!(!env.market_data_lite_ws_url().is_empty());
+    assert!(!env.trades_lite_ws_url().is_empty());
+  }
+  assert!(Environment::from_str("UNKNOWN").is_err());
+
+  let venue = Venue::Orderbook;
+  let venue_str: &str = "ORDERBOOK";
+  assert_eq!(Venue::try_from(venue_str).unwrap(), venue);
+  assert_eq!(venue.as_ref(), venue_str);
+  assert!(<Venue as PartialEq<str>>::eq(&venue, venue_str));
+  assert!(<Venue as PartialEq<&str>>::eq(&venue, &venue_str));
+  assert!(<str as PartialEq<Venue>>::eq(venue_str, &venue));
+  assert!(<&str as PartialEq<Venue>>::eq(&venue_str, &venue));
+
+  assert!(TimeInForce::from_str("UNKNOWN").is_err());
+  assert!(KlineInterval::from_str("UNKNOWN").is_err());
+  assert!(KlineType::from_str("UNKNOWN").is_err());
+
+  for (wire, tt) in [
+    ("UNSPECIFIED", TriggerType::Unspecified),
+    ("TAKE_PROFIT", TriggerType::TakeProfit),
+    ("STOP_LOSS", TriggerType::StopLoss),
+  ] {
+    assert_eq!(TriggerType::from_str(wire).unwrap(), tt);
+    assert_eq!(tt.as_str(), wire);
+  }
+  assert!(TriggerType::from_str("UNKNOWN").is_err());
+
+  for (wire, tb) in [
+    ("UNSPECIFIED", TriggerBy::Unspecified),
+    ("INDEX", TriggerBy::Index),
+    ("LAST", TriggerBy::Last),
+    ("MID", TriggerBy::Mid),
+    ("MARK", TriggerBy::Mark),
+  ] {
+    assert_eq!(TriggerBy::from_str(wire).unwrap(), tb);
+    assert_eq!(tb.as_str(), wire);
+  }
+  assert!(TriggerBy::from_str("UNKNOWN").is_err());
+
+  for (wire, method) in [
+    ("subscribe", WsMethod::Subscribe),
+    ("unsubscribe", WsMethod::Unsubscribe),
+    ("v1/create_order", WsMethod::CreateOrder),
+    ("v1/cancel_order", WsMethod::CancelOrder),
+    ("v1/cancel_all_orders", WsMethod::CancelAllOrders),
+    ("v1/cancel_on_disconnect", WsMethod::CancelOnDisconnect),
+  ] {
+    assert_eq!(WsMethod::from_str(wire).unwrap(), method);
+    assert_eq!(method.as_str(), wire);
+  }
+  assert!(WsMethod::from_str("UNKNOWN").is_err());
+
+  for (wire, stream, private, snap) in [
+    ("v1.mini.s", WsStream::MiniSnapshot, false, true),
+    ("v1.mini.d", WsStream::MiniDelta, false, false),
+    ("v1.ticker.s", WsStream::TickerSnapshot, false, true),
+    ("v1.ticker.d", WsStream::TickerDelta, false, false),
+    ("v1.book.s", WsStream::BookSnapshot, false, true),
+    ("v1.book.d", WsStream::BookDelta, false, false),
+    ("v1.trade", WsStream::Trade, false, false),
+    ("v1.candle", WsStream::Candle, false, false),
+    ("v1.order", WsStream::Order, true, false),
+    ("v1.state", WsStream::OrderState, true, false),
+    ("v1.cancel", WsStream::Cancel, true, false),
+    ("v1.position", WsStream::Position, true, false),
+    ("v1.fill", WsStream::Fill, true, false),
+    ("v1.transfer", WsStream::Transfer, true, false),
+    ("v1.deposit", WsStream::Deposit, true, false),
+    ("v1.withdrawal", WsStream::Withdrawal, true, false),
+  ] {
+    assert_eq!(WsStream::from_str(wire).unwrap(), stream);
+    assert_eq!(stream.as_str(), wire);
+    assert_eq!(stream.is_private(), private);
+    assert_eq!(stream.is_public(), !private);
+    assert_eq!(stream.is_snapshot_stream(), snap);
+  }
+  assert!(WsStream::from_str("v1.unknown").is_err());
+}
+
 #[cfg(feature = "serde")]
 mod serde_core_tests {
   use super::*;
@@ -296,27 +467,107 @@ mod serde_core_tests {
     assert!(extra.is_err());
     #[cfg(not(feature = "strict-serde"))]
     assert_eq!(extra.unwrap(), Empty);
+
+    // Invalid stringified integer strings and unexpected JSON types.
+    assert!(serde_json::from_str::<TimestampNs>(r#""not-a-ts""#).is_err());
+    assert!(serde_json::from_str::<SubAccountId>(r#""not-a-sub""#).is_err());
+    assert!(serde_json::from_str::<SequenceNumber>(r#""not-a-seq""#).is_err());
+    assert!(serde_json::from_str::<Empty>("42").is_err());
+
+    struct NoneDeserializer;
+
+    impl<'de> serde::Deserializer<'de> for NoneDeserializer {
+      type Error = serde::de::value::Error;
+
+      fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+      ) -> Result<V::Value, Self::Error> {
+        visitor.visit_none()
+      }
+
+      serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+      }
+    }
+
+    assert_eq!(
+      <Empty as serde::Deserialize>::deserialize(NoneDeserializer).unwrap(),
+      Empty
+    );
+
+    #[cfg(feature = "strict-serde")]
+    {
+      struct BadKeyMap;
+
+      impl<'de> serde::de::MapAccess<'de> for BadKeyMap {
+        type Error = serde::de::value::Error;
+
+        fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+          &mut self,
+          seed: K,
+        ) -> Result<Option<K::Value>, Self::Error> {
+          seed
+            .deserialize(serde::de::value::U32Deserializer::<Self::Error>::new(1))
+            .map(Some)
+        }
+
+        fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+          &mut self,
+          _seed: V,
+        ) -> Result<V::Value, Self::Error> {
+          unreachable!()
+        }
+      }
+
+      struct BadKeyMapDeserializer;
+
+      impl<'de> serde::Deserializer<'de> for BadKeyMapDeserializer {
+        type Error = serde::de::value::Error;
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+          self,
+          visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+          visitor.visit_map(BadKeyMap)
+        }
+
+        serde::forward_to_deserialize_any! {
+          bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+          bytes byte_buf option unit unit_struct newtype_struct seq tuple
+          tuple_struct map struct enum identifier ignored_any
+        }
+      }
+
+      assert!(<Empty as serde::Deserialize>::deserialize(BadKeyMapDeserializer).is_err());
+    }
   }
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod alloc_tests {
-  use std::format;
+  use core::borrow::Borrow;
+  use std::{format, string::String};
 
   use super::*;
   use crate::{
-    AccountId, AssetClass, ClientOrderId, EvmAddress, HexBytes32, InstrumentHash, InstrumentName,
-    Kind, MarketSession, NonZeroAddress, OrderRejectReason, TransferType, VaultId,
+    AccountId, AssetClass, ClientOrderId, CurrencySymbol, Cursor, DepositStatus, EvmAddress,
+    HexBytes32, InstrumentHash, InstrumentName, InstrumentStatus, Kind, MarginType, MarketSession,
+    NonZeroAddress, OrderRejectReason, OrderStatus, PaginatedResult, ResultEnvelope,
+    SettlementPeriod, TransferType, VaultId, WithdrawalStatus,
     rest::{
       auth::{ApiKeyLoginRequest, SessionCredentials},
+      market::{BookLevel, lite::LiteBookLevel},
       trading::{
-        BuilderFeeSpec, Order, OrderLeg, OrderMetadata, Signature, VaultRedeemCancelRequest,
-        VaultRequest,
+        BuilderFeeSpec, Order, OrderLeg, OrderMetadata, Signature, VaultBurnTokensRequest,
+        VaultInvestRequest, VaultRedeemCancelRequest, VaultRedeemRequest, VaultRequest,
       },
     },
     ws::{
-      WsBookSnapshotSelector, WsCandleSelector, WsRateSelector, WsSelector, WsSubAccountSelector,
-      WsTradeSelector,
+      WsBookSnapshotSelector, WsCandleSelector, WsJsonRpcId, WsRateSelector, WsSelector,
+      WsSubAccountSelector, WsTradeSelector,
     },
   };
 
@@ -484,6 +735,369 @@ mod alloc_tests {
     );
 
     assert_eq!(WsSelector::MainAccount.to_utf8_bytes().as_str(), "");
+  }
+
+  #[test]
+  fn alloc_ids_envelopes_open_enums_vaults_and_selectors_coverage() {
+    // Decimal TryFrom<String> and closed enum TryFrom<String>.
+    assert_eq!(
+      Decimal::try_from(String::from("42.5")).unwrap().to_string(),
+      "42.5"
+    );
+    assert!(Decimal::try_from(String::from("nope")).is_err());
+    assert_eq!(Venue::try_from(String::from("RFQ")).unwrap(), Venue::Rfq);
+    assert!(Venue::try_from(String::from("BAD")).is_err());
+
+    // string_id_newtype! traits and crate::utf8_from_string.
+    let acc_owned = AccountId::from(String::from("acc-owned"));
+    assert_eq!(acc_owned.as_str(), "acc-owned");
+    let acc_utf8 = AccountId::from(Utf8Bytes::from_static("acc-1"));
+    let acc_deref: &str = &acc_utf8;
+    assert_eq!(acc_deref, "acc-1");
+    assert_eq!(acc_utf8.as_ref(), "acc-1");
+    assert_eq!(<AccountId as Borrow<str>>::borrow(&acc_utf8), "acc-1");
+    assert_eq!(acc_utf8.to_string(), "acc-1");
+    assert_eq!(AccountId::from_str("acc-1").unwrap(), acc_utf8);
+    let acc_str: &str = "acc-1";
+    assert!(<AccountId as PartialEq<str>>::eq(&acc_utf8, acc_str));
+    assert!(<AccountId as PartialEq<&str>>::eq(&acc_utf8, &acc_str));
+    assert!(<str as PartialEq<AccountId>>::eq(acc_str, &acc_utf8));
+    assert!(<&str as PartialEq<AccountId>>::eq(&acc_str, &acc_utf8));
+    assert_eq!(Utf8Bytes::from(acc_utf8.clone()).as_str(), "acc-1");
+    assert_eq!(acc_utf8.into_inner().as_str(), "acc-1");
+
+    // InstrumentHash, HexBytes32, EvmAddress, and NonZeroAddress validation & trait impls.
+    assert!(InstrumentHash::try_from_utf8(Utf8Bytes::from_static("0x030501")).is_ok());
+    assert!(InstrumentHash::try_from_utf8(Utf8Bytes::from_static("bad")).is_err());
+
+    let hex32 = "0xb00512d986a718b15136a8ba23de1c1ec84bbdb9958629cbbe4909bae620bb04";
+    assert!(HexBytes32::try_from_utf8(Utf8Bytes::from_static(hex32)).is_ok());
+    assert!(HexBytes32::try_from_utf8(Utf8Bytes::from_static("0x1234")).is_err());
+    assert!(HexBytes32::try_new("not-prefixed").is_err());
+
+    let valid_addr = "0xAbC1230001230001230001230001230001230001";
+    let evm = EvmAddress::try_new(valid_addr).unwrap();
+    assert!(evm.is_valid());
+    assert!(EvmAddress::try_new("bad-addr").is_err());
+    assert!(!EvmAddress::from_static("bad-addr").is_valid());
+    assert!(EvmAddress::try_from_utf8(Utf8Bytes::from_static(valid_addr)).is_ok());
+    assert!(EvmAddress::try_from_utf8(Utf8Bytes::from_static("0x12")).is_err());
+    assert!(!EvmAddress::is_zero_or_empty_str("0x1234"));
+    assert!(!EvmAddress::is_zero_or_empty_str("abc"));
+    assert!(EvmAddress::is_zero_or_empty_str("0X0000"));
+
+    let nz = NonZeroAddress::try_from_utf8(Utf8Bytes::from_static(valid_addr)).unwrap();
+    assert!(NonZeroAddress::try_from_utf8(Utf8Bytes::from_static(EvmAddress::ZERO_STR)).is_err());
+    assert!(
+      NonZeroAddress::try_from_address(EvmAddress::from_static(EvmAddress::ZERO_STR)).is_err()
+    );
+    let nz_deref: &str = &nz;
+    assert_eq!(nz_deref, valid_addr);
+    assert_eq!(nz.as_ref(), valid_addr);
+    assert_eq!(<NonZeroAddress as Borrow<str>>::borrow(&nz), valid_addr);
+    assert_eq!(nz.to_string(), valid_addr);
+    assert_eq!(NonZeroAddress::from_str(valid_addr).unwrap(), nz);
+    assert!(NonZeroAddress::from_str(EvmAddress::ZERO_STR).is_err());
+    assert_eq!(NonZeroAddress::try_from(valid_addr).unwrap(), nz);
+    assert_eq!(NonZeroAddress::try_from(evm.clone()).unwrap(), nz);
+    assert_eq!(EvmAddress::from(nz.clone()), evm);
+    assert_eq!(nz.into_inner().as_str(), valid_addr);
+
+    // SessionCredentials overflow fallback in needs_refresh.
+    let overflow_creds = SessionCredentials::new(
+      "tok",
+      AccountId::from_static("acc-1"),
+      TimestampMs::new(i64::MIN),
+    );
+    assert!(overflow_creds.needs_refresh(TimestampMs::new(1), 60_000));
+
+    // ResultEnvelope and PaginatedResult constructors and into_parts.
+    let res_env = ResultEnvelope::new(42_u32);
+    assert_eq!(res_env.result(), &42_u32);
+    assert_eq!(res_env.into_result(), 42_u32);
+    let page = PaginatedResult::new(42_u32, Some(Cursor::from_static("cur-1")));
+    assert_eq!(
+      page.into_parts(),
+      (42_u32, Some(Cursor::from_static("cur-1")))
+    );
+
+    // LiteBookLevel -> BookLevel From conversion.
+    let lite_lvl = LiteBookLevel::new(Decimal::TEN, Decimal::ONE, 3);
+    assert_eq!(
+      BookLevel::from(lite_lvl),
+      BookLevel::new(Decimal::TEN, Decimal::ONE, 3)
+    );
+
+    // VaultRequest endpoint_path for all 4 variants.
+    let sig = Signature::new(
+      evm,
+      HexBytes32::try_new(hex32).unwrap(),
+      HexBytes32::try_new(hex32).unwrap(),
+      27,
+      TimestampNs::new(1_800_000_000_000_000_000),
+      Nonce::new(1),
+    );
+    assert_eq!(
+      VaultRequest::Invest(VaultInvestRequest::new(
+        AccountId::from_static("acc-1"),
+        VaultId::from_static("v-1"),
+        CurrencySymbol::from_static("USDT"),
+        Decimal::TEN,
+        sig.clone(),
+      ))
+      .endpoint_path(),
+      "/full/v1/vault_invest"
+    );
+    assert_eq!(
+      VaultRequest::BurnTokens(VaultBurnTokensRequest::new(
+        AccountId::from_static("acc-1"),
+        VaultId::from_static("v-1"),
+        CurrencySymbol::from_static("USDT"),
+        Decimal::TEN,
+        sig.clone(),
+      ))
+      .endpoint_path(),
+      "/full/v1/vault_burn_tokens"
+    );
+    assert_eq!(
+      VaultRequest::Redeem(VaultRedeemRequest::new(
+        AccountId::from_static("acc-1"),
+        VaultId::from_static("v-1"),
+        CurrencySymbol::from_static("USDT"),
+        Decimal::TEN,
+        sig,
+      ))
+      .endpoint_path(),
+      "/full/v1/vault_redeem"
+    );
+
+    // Open enum full variant round-trip and open_str_enum_impls! trait coverage.
+    for (wire, val) in [
+      ("PERPETUAL", Kind::Perpetual),
+      ("FUTURE", Kind::Future),
+      ("CALL", Kind::Call),
+      ("PUT", Kind::Put),
+      ("STABLE_PERP", Kind::StablePerp),
+    ] {
+      assert_eq!(Kind::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(Kind::from("EXOTIC").as_str(), "EXOTIC");
+    assert_eq!(Kind::Perpetual.to_string(), "PERPETUAL");
+    assert_eq!(Kind::Future.as_ref(), "FUTURE");
+    assert_eq!(Kind::from(Utf8Bytes::from_static("CALL")), Kind::Call);
+    assert_eq!(
+      Kind::from(Utf8Bytes::from_static("CUSTOM_U")).as_str(),
+      "CUSTOM_U"
+    );
+    assert_eq!(Kind::from(String::from("PUT")), Kind::Put);
+    assert_eq!(Kind::from(String::from("CUSTOM_S")).as_str(), "CUSTOM_S");
+    assert_eq!(Kind::from_str("STABLE_PERP").unwrap(), Kind::StablePerp);
+    let k = Kind::Perpetual;
+    let k_str: &str = "PERPETUAL";
+    assert!(<Kind as PartialEq<str>>::eq(&k, k_str));
+    assert!(<Kind as PartialEq<&str>>::eq(&k, &k_str));
+    assert!(<str as PartialEq<Kind>>::eq(k_str, &k));
+    assert!(<&str as PartialEq<Kind>>::eq(&k_str, &k));
+
+    for (wire, val) in [
+      ("PERPETUAL", SettlementPeriod::Perpetual),
+      ("DAILY", SettlementPeriod::Daily),
+      ("WEEKLY", SettlementPeriod::Weekly),
+      ("MONTHLY", SettlementPeriod::Monthly),
+      ("QUARTERLY", SettlementPeriod::Quarterly),
+    ] {
+      assert_eq!(SettlementPeriod::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(SettlementPeriod::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("CRYPTO", AssetClass::Crypto),
+      ("COMMODITY", AssetClass::Commodity),
+      ("EQUITY", AssetClass::Equity),
+      ("FOREX", AssetClass::Forex),
+      ("INDEX", AssetClass::Index),
+      ("RATES", AssetClass::Rates),
+    ] {
+      assert_eq!(AssetClass::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(AssetClass::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("ACTIVE", InstrumentStatus::Active),
+      ("PRE_OPEN", InstrumentStatus::PreOpen),
+      ("POST_ONLY", InstrumentStatus::PostOnly),
+      ("REDUCE_ONLY", InstrumentStatus::ReduceOnly),
+      ("HALTED", InstrumentStatus::Halted),
+      ("CLOSED", InstrumentStatus::Closed),
+      ("DELISTED", InstrumentStatus::Delisted),
+      ("EXPIRED", InstrumentStatus::Expired),
+    ] {
+      assert_eq!(InstrumentStatus::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(InstrumentStatus::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("REGULAR", MarketSession::Regular),
+      ("PRE_MARKET", MarketSession::PreMarket),
+      ("AFTER_HOURS", MarketSession::AfterHours),
+      ("OVERNIGHT", MarketSession::Overnight),
+      ("CLOSED", MarketSession::Closed),
+      ("CONTINUOUS", MarketSession::Continuous),
+    ] {
+      assert_eq!(MarketSession::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(MarketSession::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("PENDING", OrderStatus::Pending),
+      ("OPEN", OrderStatus::Open),
+      ("FILLED", OrderStatus::Filled),
+      ("REJECTED", OrderStatus::Rejected),
+      ("CANCELLED", OrderStatus::Cancelled),
+    ] {
+      assert_eq!(OrderStatus::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(OrderStatus::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("UNSPECIFIED", OrderRejectReason::Unspecified),
+      ("CLIENT_CANCEL", OrderRejectReason::ClientCancel),
+      ("CLIENT_BULK_CANCEL", OrderRejectReason::ClientBulkCancel),
+      ("CLIENT_SESSION_END", OrderRejectReason::ClientSessionEnd),
+      ("MARKET_CANCEL", OrderRejectReason::MarketCancel),
+      ("IOC_CANCEL", OrderRejectReason::IocCancel),
+      ("AON_CANCEL", OrderRejectReason::AonCancel),
+      ("FOK_CANCEL", OrderRejectReason::FokCancel),
+      ("EXPIRED", OrderRejectReason::Expired),
+      ("FAIL_POST_ONLY", OrderRejectReason::FailPostOnly),
+      ("FAIL_REDUCE_ONLY", OrderRejectReason::FailReduceOnly),
+      ("MM_PROTECTION", OrderRejectReason::MmProtection),
+      (
+        "SELF_TRADE_PROTECTION",
+        OrderRejectReason::SelfTradeProtection,
+      ),
+      (
+        "SELF_MATCHED_SUBACCOUNT",
+        OrderRejectReason::SelfMatchedSubaccount,
+      ),
+      (
+        "OVERLAPPING_CLIENT_ORDER_ID",
+        OrderRejectReason::OverlappingClientOrderId,
+      ),
+      ("BELOW_MARGIN", OrderRejectReason::BelowMargin),
+      ("LIQUIDATION", OrderRejectReason::Liquidation),
+      ("RISK_MANAGEMENT", OrderRejectReason::RiskManagement),
+      ("INVALID_SIGNATURE", OrderRejectReason::InvalidSignature),
+      ("PRICE_OUT_OF_BOUNDS", OrderRejectReason::PriceOutOfBounds),
+    ] {
+      assert_eq!(OrderRejectReason::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(OrderRejectReason::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("UNSPECIFIED", TransferType::Unspecified),
+      ("STANDARD", TransferType::Standard),
+      ("FAST_ARB_DEPOSIT", TransferType::FastArbDeposit),
+      ("FAST_ARB_WITHDRAWAL", TransferType::FastArbWithdrawal),
+      (
+        "NON_NATIVE_BRIDGE_DEPOSIT",
+        TransferType::NonNativeBridgeDeposit,
+      ),
+      (
+        "NON_NATIVE_BRIDGE_WITHDRAWAL",
+        TransferType::NonNativeBridgeWithdrawal,
+      ),
+      ("VAULT_INVEST", TransferType::VaultInvest),
+      ("VAULT_REDEEM", TransferType::VaultRedeem),
+    ] {
+      assert_eq!(TransferType::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(TransferType::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("SIMPLE_CROSS_MARGIN", MarginType::SimpleCrossMargin),
+      ("PORTFOLIO_CROSS_MARGIN", MarginType::PortfolioCrossMargin),
+      ("ISOLATED_MARGIN", MarginType::IsolatedMargin),
+    ] {
+      assert_eq!(MarginType::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(MarginType::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("PENDING", DepositStatus::Pending),
+      ("COMPLETED", DepositStatus::Completed),
+      ("FAILED", DepositStatus::Failed),
+    ] {
+      assert_eq!(DepositStatus::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(DepositStatus::from("EXOTIC").as_str(), "EXOTIC");
+
+    for (wire, val) in [
+      ("PENDING", WithdrawalStatus::Pending),
+      ("COMPLETED", WithdrawalStatus::Completed),
+      ("FAILED", WithdrawalStatus::Failed),
+      ("CANCELLED", WithdrawalStatus::Cancelled),
+    ] {
+      assert_eq!(WithdrawalStatus::from(wire), val);
+      assert_eq!(val.as_str(), wire);
+    }
+    assert_eq!(WithdrawalStatus::from("EXOTIC").as_str(), "EXOTIC");
+
+    // WsJsonRpcId conversions and Display/FromStr.
+    let rpc_id = WsJsonRpcId::from(99_u64);
+    assert_eq!(u64::from(rpc_id), 99_u64);
+    assert_eq!(rpc_id.to_string(), "99");
+    assert_eq!(WsJsonRpcId::from_str("99").unwrap(), rpc_id);
+    assert!(WsJsonRpcId::from_str("bad").is_err());
+
+    // WsSelector Display for all variants plus Raw to_utf8_bytes.
+    let inst = InstrumentName::from_static("BTC_USDT_Perp");
+    let raw = WsSelector::Raw(Utf8Bytes::from_static("custom@1"));
+    assert_eq!(raw.to_utf8_bytes().as_str(), "custom@1");
+    assert_eq!(
+      WsSelector::Rate(WsRateSelector::new(inst.clone(), 500)).to_string(),
+      "BTC_USDT_Perp@500"
+    );
+    assert_eq!(
+      WsSelector::BookSnapshot(WsBookSnapshotSelector::new(inst.clone(), 500, 10)).to_string(),
+      "BTC_USDT_Perp@500-10"
+    );
+    assert_eq!(
+      WsSelector::Trade(WsTradeSelector::new(inst.clone(), 50)).to_string(),
+      "BTC_USDT_Perp@50"
+    );
+    assert_eq!(
+      WsSelector::Candle(WsCandleSelector::new(
+        inst.clone(),
+        KlineInterval::Ci1m,
+        KlineType::Trade,
+      ))
+      .to_string(),
+      "BTC_USDT_Perp@CI_1_M-TRADE"
+    );
+    assert_eq!(
+      WsSelector::SubAccount(WsSubAccountSelector::new(SubAccountId::new(123))).to_string(),
+      "123"
+    );
+    assert_eq!(
+      WsSelector::SubAccount(
+        WsSubAccountSelector::new(SubAccountId::new(123)).with_instrument(inst)
+      )
+      .to_string(),
+      "123-BTC_USDT_Perp"
+    );
+    assert_eq!(WsSelector::MainAccount.to_string(), "");
+    assert_eq!(raw.to_string(), "custom@1");
   }
 }
 
@@ -1283,5 +1897,733 @@ mod serde_alloc_tests {
     assert!(extra_builder.is_err());
     #[cfg(not(feature = "strict-serde"))]
     assert_eq!(extra_builder.unwrap(), valid_b);
+  }
+
+  enum TestDe {
+    None,
+    SomeU64(u64),
+    Unit,
+    NewtypeU64(u64),
+    Bool(bool),
+    I64(i64),
+    U64(u64),
+    I128(i128),
+    U128(u128),
+    F64(f64),
+    Char(char),
+    Str(&'static str),
+    String(std::string::String),
+    Bytes(&'static [u8]),
+    ByteBuf(std::vec::Vec<u8>),
+    EnumUnit(&'static str),
+  }
+
+  impl<'de> serde::Deserializer<'de> for TestDe {
+    type Error = serde::de::value::Error;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+      self,
+      visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+      match self {
+        Self::None => visitor.visit_none(),
+        Self::SomeU64(v) => visitor.visit_some(Self::U64(v)),
+        Self::Unit => visitor.visit_unit(),
+        Self::NewtypeU64(v) => visitor.visit_newtype_struct(Self::U64(v)),
+        Self::Bool(v) => visitor.visit_bool(v),
+        Self::I64(v) => visitor.visit_i64(v),
+        Self::U64(v) => visitor.visit_u64(v),
+        Self::I128(v) => visitor.visit_i128(v),
+        Self::U128(v) => visitor.visit_u128(v),
+        Self::F64(v) => visitor.visit_f64(v),
+        Self::Char(v) => visitor.visit_char(v),
+        Self::Str(v) => visitor.visit_str(v),
+        Self::String(v) => visitor.visit_string(v),
+        Self::Bytes(v) => visitor.visit_bytes(v),
+        Self::ByteBuf(v) => visitor.visit_byte_buf(v),
+        Self::EnumUnit(s) => {
+          visitor.visit_enum(serde::de::value::StrDeserializer::<Self::Error>::new(s))
+        }
+      }
+    }
+
+    serde::forward_to_deserialize_any! {
+      bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+      bytes byte_buf option unit unit_struct newtype_struct seq tuple
+      tuple_struct map struct enum identifier ignored_any
+    }
+  }
+
+  #[test]
+  fn serde_utils_buffered_value_open_enums_and_lite_conversions() {
+    use core::fmt;
+    use std::{collections::BTreeMap, string::String, vec, vec::Vec};
+
+    use serde::{Deserialize, Serialize, de::IntoDeserializer};
+
+    use crate::{
+      Cursor,
+      rest::market::lite::LitePaginatedResult,
+      utils::serde::{
+        BufferedValue, opt_timestamp_ms_str_or_num, opt_u64_str_or_num, u64_str_or_num,
+      },
+    };
+
+    // NonZeroAddress Serialize + expecting + visit_string (ok + err).
+    let valid_addr = "0xAbC1230001230001230001230001230001230001";
+    let nz = NonZeroAddress::try_new(valid_addr).unwrap();
+    assert_eq!(
+      serde_json::to_string(&nz).unwrap(),
+      std::format!(r#""{valid_addr}""#)
+    );
+    assert!(serde_json::from_str::<NonZeroAddress>("123").is_err());
+    assert_eq!(
+      serde_json::from_value::<NonZeroAddress>(serde_json::Value::String(String::from(valid_addr)))
+        .unwrap(),
+      nz
+    );
+    assert!(
+      serde_json::from_value::<NonZeroAddress>(serde_json::Value::String(String::from(
+        EvmAddress::ZERO_STR
+      )))
+      .is_err()
+    );
+
+    // Open enum Visitor expecting + visit_string (known + unknown).
+    assert!(serde_json::from_str::<Kind>("123").is_err());
+    assert_eq!(
+      serde_json::from_value::<Kind>(serde_json::Value::String(String::from("PERPETUAL"))).unwrap(),
+      Kind::Perpetual
+    );
+    let unknown_kind =
+      serde_json::from_value::<Kind>(serde_json::Value::String(String::from("EXOTIC_KIND")));
+    #[cfg(feature = "strict-serde")]
+    assert!(unknown_kind.is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert_eq!(unknown_kind.unwrap().as_str(), "EXOTIC_KIND");
+
+    // LitePaginatedResult::into_parts and From<Lite*> conversions.
+    let lite_page: LitePaginatedResult<ThinVec<LiteMiniTicker>> =
+      serde_json::from_str(r#"{"r":[],"n":"cur-lite"}"#).unwrap();
+    let (items, next) = lite_page.into_parts();
+    assert!(items.is_empty());
+    assert_eq!(next, Some(Cursor::from_static("cur-lite")));
+
+    let lite_mini: LiteMiniTicker =
+      serde_json::from_str(r#"{"i":"BTC_USDT_Perp","mp":"92400.5"}"#).unwrap();
+    let full_mini: MiniTicker = MiniTicker::from(lite_mini);
+    assert_eq!(
+      full_mini.mark_price(),
+      Some(Decimal::from_str("92400.5").unwrap())
+    );
+
+    let lite_ticker: LiteTicker =
+      serde_json::from_str(r#"{"i":"BTC_USDT_Perp","mp":"92400.5"}"#).unwrap();
+    let full_ticker: Ticker = Ticker::from(lite_ticker);
+    assert_eq!(
+      full_ticker.mark_price(),
+      Some(Decimal::from_str("92400.5").unwrap())
+    );
+
+    #[cfg(target_has_atomic = "ptr")]
+    {
+      let lite_book: LiteOrderBook = serde_json::from_str(
+        r#"{"et":"1797008271045564077","i":"BTC_USDT_Perp","b":[{"p":"92400.0","s":"2.5","no":3}],"a":[]}"#,
+      )
+      .unwrap();
+      let full_book: OrderBook = OrderBook::from(lite_book);
+      assert_eq!(full_book.bids().len(), 1);
+    }
+
+    // u64_str_or_num, opt_u64_str_or_num, and opt_timestamp_ms_str_or_num full codec coverage.
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct NumCodecBox {
+      #[serde(with = "u64_str_or_num")]
+      req_u64: u64,
+      #[serde(with = "opt_u64_str_or_num")]
+      opt_u64: Option<u64>,
+      #[serde(with = "opt_timestamp_ms_str_or_num")]
+      opt_ts: Option<TimestampMs>,
+    }
+
+    let full_box = NumCodecBox {
+      req_u64: 1_000_000,
+      opt_u64: Some(42),
+      opt_ts: Some(TimestampMs::new(-50)),
+    };
+    let full_json = serde_json::to_string(&full_box).unwrap();
+    assert_eq!(
+      full_json,
+      r#"{"req_u64":"1000000","opt_u64":"42","opt_ts":"-50"}"#
+    );
+    assert_eq!(
+      serde_json::from_str::<NumCodecBox>(&full_json).unwrap(),
+      full_box
+    );
+
+    let none_box = NumCodecBox {
+      req_u64: 0,
+      opt_u64: None,
+      opt_ts: None,
+    };
+    let none_json = serde_json::to_string(&none_box).unwrap();
+    assert_eq!(none_json, r#"{"req_u64":"0","opt_u64":null,"opt_ts":null}"#);
+    assert_eq!(
+      serde_json::from_str::<NumCodecBox>(&none_json).unwrap(),
+      none_box
+    );
+
+    // Error paths on u64_str_or_num and opt_timestamp_ms_str_or_num via serde_json.
+    assert!(
+      serde_json::from_str::<NumCodecBox>(r#"{"req_u64":"abc","opt_u64":null,"opt_ts":null}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<NumCodecBox>(r#"{"req_u64":-1,"opt_u64":null,"opt_ts":null}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<NumCodecBox>(r#"{"req_u64":true,"opt_u64":null,"opt_ts":null}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<NumCodecBox>(r#"{"req_u64":1,"opt_u64":null,"opt_ts":"bad"}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<NumCodecBox>(
+        r#"{"req_u64":1,"opt_u64":null,"opt_ts":18446744073709551615}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<NumCodecBox>(r#"{"req_u64":1,"opt_u64":null,"opt_ts":true}"#).is_err()
+    );
+    let neg_ts: NumCodecBox =
+      serde_json::from_str(r#"{"req_u64":1,"opt_u64":null,"opt_ts":-123}"#).unwrap();
+    assert_eq!(neg_ts.opt_ts, Some(TimestampMs::new(-123)));
+
+    // Direct Visitor calls on OptU64StrOrNumVisitor & OptI64StrOrNumVisitor via TestDe.
+    assert_eq!(opt_u64_str_or_num::deserialize(TestDe::None).unwrap(), None);
+    assert_eq!(opt_u64_str_or_num::deserialize(TestDe::Unit).unwrap(), None);
+    assert_eq!(
+      opt_u64_str_or_num::deserialize(TestDe::U64(7)).unwrap(),
+      Some(7)
+    );
+    assert_eq!(
+      opt_u64_str_or_num::deserialize(TestDe::I64(8)).unwrap(),
+      Some(8)
+    );
+    assert!(opt_u64_str_or_num::deserialize(TestDe::I64(-1)).is_err());
+    assert_eq!(
+      opt_u64_str_or_num::deserialize(TestDe::Str("9")).unwrap(),
+      Some(9)
+    );
+    assert!(opt_u64_str_or_num::deserialize(TestDe::Bool(true)).is_err());
+
+    assert_eq!(
+      opt_timestamp_ms_str_or_num::deserialize(TestDe::None).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_timestamp_ms_str_or_num::deserialize(TestDe::Unit).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_timestamp_ms_str_or_num::deserialize(TestDe::I64(-7)).unwrap(),
+      Some(TimestampMs::new(-7))
+    );
+    assert_eq!(
+      opt_timestamp_ms_str_or_num::deserialize(TestDe::U64(7)).unwrap(),
+      Some(TimestampMs::new(7))
+    );
+    assert!(opt_timestamp_ms_str_or_num::deserialize(TestDe::U64(u64::MAX)).is_err());
+    assert_eq!(
+      opt_timestamp_ms_str_or_num::deserialize(TestDe::Str("11")).unwrap(),
+      Some(TimestampMs::new(11))
+    );
+    assert!(opt_timestamp_ms_str_or_num::deserialize(TestDe::Bool(true)).is_err());
+
+    // BufferedValue Deserialize + BufferedDeserializer across every primitive and compound variant.
+    assert!(BufferedValue::deserialize(TestDe::EnumUnit("x")).is_err());
+
+    let bv_none = BufferedValue::deserialize(TestDe::None).unwrap();
+    assert_eq!(
+      bv_none.deserialize_into::<(), serde::de::value::Error>(),
+      Ok(())
+    );
+    let bv_unit = BufferedValue::deserialize(TestDe::Unit).unwrap();
+    assert_eq!(
+      bv_unit
+        .deserialize_into::<Option<u64>, serde::de::value::Error>()
+        .unwrap(),
+      None
+    );
+
+    let bv_some = BufferedValue::deserialize(TestDe::SomeU64(5)).unwrap();
+    assert_eq!(
+      bv_some
+        .deserialize_into::<Option<u64>, serde::de::value::Error>()
+        .unwrap(),
+      Some(5)
+    );
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    struct NewtypeU64(u64);
+
+    let bv_nt = BufferedValue::deserialize(TestDe::NewtypeU64(6)).unwrap();
+    assert_eq!(
+      bv_nt
+        .deserialize_into::<NewtypeU64, serde::de::value::Error>()
+        .unwrap(),
+      NewtypeU64(6)
+    );
+
+    assert!(
+      BufferedValue::deserialize(TestDe::Bool(true))
+        .unwrap()
+        .deserialize_into::<bool, serde::de::value::Error>()
+        .unwrap()
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::I64(-42))
+        .unwrap()
+        .deserialize_into::<i64, serde::de::value::Error>()
+        .unwrap(),
+      -42
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::U64(42))
+        .unwrap()
+        .deserialize_into::<u64, serde::de::value::Error>()
+        .unwrap(),
+      42
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::I128(-100))
+        .unwrap()
+        .deserialize_into::<i128, serde::de::value::Error>()
+        .unwrap(),
+      -100
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::U128(100))
+        .unwrap()
+        .deserialize_into::<u128, serde::de::value::Error>()
+        .unwrap(),
+      100
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::F64(1.5))
+        .unwrap()
+        .deserialize_into::<f64, serde::de::value::Error>()
+        .unwrap()
+        .to_bits(),
+      1.5_f64.to_bits()
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::Char('z'))
+        .unwrap()
+        .deserialize_into::<char, serde::de::value::Error>()
+        .unwrap(),
+      'z'
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::Str("abc"))
+        .unwrap()
+        .deserialize_into::<String, serde::de::value::Error>()
+        .unwrap(),
+      "abc"
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::String(String::from("def")))
+        .unwrap()
+        .deserialize_into::<String, serde::de::value::Error>()
+        .unwrap(),
+      "def"
+    );
+
+    struct ByteBufHolder(Vec<u8>);
+
+    impl<'de> Deserialize<'de> for ByteBufHolder {
+      fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BytesVisitor;
+        impl serde::de::Visitor<'_> for BytesVisitor {
+          type Value = ByteBufHolder;
+          fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("bytes")
+          }
+          fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+            Ok(ByteBufHolder(v))
+          }
+        }
+        deserializer.deserialize_byte_buf(BytesVisitor)
+      }
+    }
+
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::Bytes(b"hi"))
+        .unwrap()
+        .deserialize_into::<ByteBufHolder, serde::de::value::Error>()
+        .unwrap()
+        .0,
+      b"hi"
+    );
+    assert_eq!(
+      BufferedValue::deserialize(TestDe::ByteBuf(vec![1, 2, 3]))
+        .unwrap()
+        .deserialize_into::<ByteBufHolder, serde::de::value::Error>()
+        .unwrap()
+        .0,
+      vec![1, 2, 3]
+    );
+
+    let bv_seq = BufferedValue::Seq(vec![BufferedValue::U64(1), BufferedValue::U64(2)]);
+    assert_eq!(
+      bv_seq
+        .deserialize_into::<Vec<u64>, serde::de::value::Error>()
+        .unwrap(),
+      vec![1, 2]
+    );
+
+    let bv_map = BufferedValue::Map(vec![(
+      BufferedValue::Str(String::from("k")),
+      BufferedValue::U64(3),
+    )]);
+    let decoded_map: BTreeMap<String, u64> = bv_map
+      .deserialize_into::<BTreeMap<String, u64>, serde::de::value::Error>()
+      .unwrap();
+    assert_eq!(decoded_map.get("k"), Some(&3));
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    enum SampleEnum {
+      Unit,
+      Wrapped(u64),
+    }
+
+    assert_eq!(
+      BufferedValue::Str(String::from("Unit"))
+        .deserialize_into::<SampleEnum, serde::de::value::Error>()
+        .unwrap(),
+      SampleEnum::Unit
+    );
+    assert_eq!(
+      BufferedValue::Map(vec![(
+        BufferedValue::Str(String::from("Wrapped")),
+        BufferedValue::U64(9),
+      )])
+      .deserialize_into::<SampleEnum, serde::de::value::Error>()
+      .unwrap(),
+      SampleEnum::Wrapped(9)
+    );
+    assert!(
+      BufferedValue::U64(9)
+        .deserialize_into::<SampleEnum, serde::de::value::Error>()
+        .is_err()
+    );
+    assert!(
+      BufferedValue::U64(1)
+        .deserialize_into::<serde::de::IgnoredAny, serde::de::value::Error>()
+        .is_ok()
+    );
+    let de = <BufferedValue as IntoDeserializer<'_, serde::de::value::Error>>::into_deserializer(
+      BufferedValue::U64(77),
+    );
+    assert_eq!(u64::deserialize(de).unwrap(), 77);
+  }
+
+  #[test]
+  fn ws_rpc_all_methods_all_16_streams_and_error_paths() {
+    use serde::Deserialize;
+
+    use crate::ws::WsSubscribeParams;
+
+    // WsJsonRpcId serde error branches and positive i64 path.
+    assert!(serde_json::from_str::<WsJsonRpcId>("true").is_err());
+    assert!(serde_json::from_str::<WsJsonRpcId>("-1").is_err());
+    assert!(serde_json::from_str::<WsJsonRpcId>(r#""abc""#).is_err());
+    assert_eq!(
+      WsJsonRpcId::deserialize(TestDe::I64(42)).unwrap(),
+      WsJsonRpcId::new(42)
+    );
+
+    // WsSubscribeAck::is_error and WsJsonRpcResponse::is_error.
+    let ok_ack: WsSubscribeAck = serde_json::from_str(
+      r#"{"jsonrpc":"2.0","id":1,"result":{"stream":"v1.mini.s","subs":["BTC_USDT_Perp@500"]}}"#,
+    )
+    .unwrap();
+    assert!(!ok_ack.is_error());
+    let err_ack: WsSubscribeAck = serde_json::from_str(
+      r#"{"jsonrpc":"2.0","id":1,"error":{"code":1000,"message":"unauth","status":401}}"#,
+    )
+    .unwrap();
+    assert!(err_ack.is_error());
+
+    let ok_rpc: WsJsonRpcResponse<AckResponse> =
+      serde_json::from_str(r#"{"jsonrpc":"2.0","id":2,"result":{"ack":true}}"#).unwrap();
+    assert!(!ok_rpc.is_error());
+    let err_rpc: WsJsonRpcResponse<AckResponse> = serde_json::from_str(
+      r#"{"jsonrpc":"2.0","id":2,"error":{"code":1003,"message":"invalid","status":400}}"#,
+    )
+    .unwrap();
+    assert!(err_rpc.is_error());
+
+    // WsPushEnvelope without prev_sequence_number + into_feed.
+    let no_prev_env: WsPushEnvelope<MiniTicker> = serde_json::from_str(
+      r#"{"stream":"v1.mini.d","selector":"BTC_USDT_Perp@500","sequence_number":"5","feed":{"mark_price":"92400.5"}}"#,
+    )
+    .unwrap();
+    assert!(!no_prev_env.is_contiguous_after(SequenceNumber::new(4)));
+    assert_eq!(
+      no_prev_env.into_feed().mark_price(),
+      Some(Decimal::from_str("92400.5").unwrap())
+    );
+
+    // WsJsonRpcRequest round-trip across all 6 methods (streaming AND params-before-method buffered).
+    let order_json = r#"{
+      "sub_account_id": "8289849667772468",
+      "is_market": false,
+      "time_in_force": "GOOD_TILL_TIME",
+      "post_only": true,
+      "reduce_only": false,
+      "legs": [{
+        "instrument": "BTC_USDT_Perp",
+        "size": "1.0",
+        "limit_price": "68900.5",
+        "is_buying_asset": true
+      }],
+      "signature": {
+        "signer": "0xc73c0c2538fd9b833d20933ccc88fdaa74fcb0d0",
+        "r": "0x604ecc3c80d8498e83fb28a77e950c370fb28af20b2f8766403f6d09facb7d2a",
+        "s": "0x79f706de61c68cc14d7734594b5d8689df2b2a7b25951f9a3f61d799f4327ffc",
+        "v": 28,
+        "expiration": "1730800479321350000",
+        "nonce": 828700936
+      },
+      "metadata": {"client_order_id": "23042"}
+    }"#;
+    let sample_order: Order = serde_json::from_str(order_json).unwrap();
+    let sub_params = WsSubscribeParams::new(WsStream::MiniSnapshot, ThinVec::empty());
+    let all_requests = [
+      WsJsonRpcRequest::subscribe(WsJsonRpcId::new(1), sub_params.clone()),
+      WsJsonRpcRequest::unsubscribe(WsJsonRpcId::new(2), sub_params),
+      WsJsonRpcRequest::create_order(WsJsonRpcId::new(3), CreateOrderRequest::new(sample_order)),
+      WsJsonRpcRequest::cancel_order(
+        WsJsonRpcId::new(4),
+        CancelOrderRequest::new(SubAccountId::new(1)).with_order_id(OrderId::from_static("0x1")),
+      ),
+      WsJsonRpcRequest::cancel_all_orders(
+        WsJsonRpcId::new(5),
+        CancelAllOrdersRequest::new(SubAccountId::new(1)),
+      ),
+      WsJsonRpcRequest::cancel_on_disconnect(
+        WsJsonRpcId::new(6),
+        CancelOnDisconnectRequest::new(SubAccountId::new(1))
+          .with_countdown_time(TimestampMs::new(5_000)),
+      ),
+    ];
+
+    for req in &all_requests {
+      let wire = serde_json::to_string(req).unwrap();
+      let decoded_stream: WsJsonRpcRequest = serde_json::from_str(&wire).unwrap();
+      assert_eq!(&decoded_stream, req);
+
+      let val: serde_json::Value = serde_json::from_str(&wire).unwrap();
+      let params_str = serde_json::to_string(&val["params"]).unwrap();
+      let id_num = req.id().get();
+      let method_str = req.method().as_str();
+      let reversed = std::format!(
+        r#"{{"params":{params_str},"id":{id_num},"method":"{method_str}","jsonrpc":"2.0"}}"#
+      );
+      let decoded_buffered: WsJsonRpcRequest = serde_json::from_str(&reversed).unwrap();
+      assert_eq!(&decoded_buffered, req);
+    }
+
+    // WsJsonRpcRequest error paths (expecting, duplicates, bad version, unknown, missing).
+    assert!(serde_json::from_str::<WsJsonRpcRequest>("123").is_err());
+    assert!(
+      serde_json::from_str::<WsJsonRpcRequest>(
+        r#"{"jsonrpc":"2.0","jsonrpc":"2.0","id":1,"method":"v1/cancel_all_orders","params":{"sub_account_id":"1"}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsJsonRpcRequest>(
+        r#"{"jsonrpc":"1.0","id":1,"method":"v1/cancel_all_orders","params":{"sub_account_id":"1"}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsJsonRpcRequest>(
+        r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"v1/cancel_all_orders","params":{"sub_account_id":"1"}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsJsonRpcRequest>(
+        r#"{"jsonrpc":"2.0","id":1,"method":"v1/cancel_all_orders","method":"v1/cancel_all_orders","params":{"sub_account_id":"1"}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsJsonRpcRequest>(
+        r#"{"jsonrpc":"2.0","id":1,"method":"v1/cancel_all_orders","params":{"sub_account_id":"1"},"params":{"sub_account_id":"1"}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsJsonRpcRequest>(
+        r#"{"jsonrpc":"2.0","id":1,"method":"v1/cancel_all_orders"}"#
+      )
+      .is_err()
+    );
+    let req_extra = serde_json::from_str::<WsJsonRpcRequest>(
+      r#"{"jsonrpc":"2.0","id":1,"method":"v1/cancel_all_orders","params":{"sub_account_id":"1"},"extra":true}"#,
+    );
+    #[cfg(feature = "strict-serde")]
+    assert!(req_extra.is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert!(req_extra.is_ok());
+
+    // WsPushMessage across all 16 streams (streaming, Serialize, buffered from_value, into_event).
+    let feed_cases: [(&str, WsStream, &str); 16] = [
+      (
+        "v1.mini.s",
+        WsStream::MiniSnapshot,
+        r#"{"event_time":"1797008271045564077","instrument":"BTC_USDT_Perp","mark_price":"92400.5"}"#,
+      ),
+      (
+        "v1.mini.d",
+        WsStream::MiniDelta,
+        r#"{"event_time":"1797008271045564077","instrument":"BTC_USDT_Perp","mark_price":"92401.0"}"#,
+      ),
+      (
+        "v1.ticker.s",
+        WsStream::TickerSnapshot,
+        r#"{"event_time":"1797008271045564077","instrument":"BTC_USDT_Perp","mark_price":"92400.5","status":"ACTIVE","session":"REGULAR"}"#,
+      ),
+      (
+        "v1.ticker.d",
+        WsStream::TickerDelta,
+        r#"{"event_time":"1797008271045564077","instrument":"BTC_USDT_Perp","mark_price":"92401.0"}"#,
+      ),
+      (
+        "v1.book.s",
+        WsStream::BookSnapshot,
+        r#"{"event_time":"1797008271045564077","instrument":"BTC_USDT_Perp","bids":[{"price":"92400.0","size":"1.5","num_orders":2}],"asks":[]}"#,
+      ),
+      (
+        "v1.book.d",
+        WsStream::BookDelta,
+        r#"{"event_time":"1797008271045564077","instrument":"BTC_USDT_Perp","bids":[],"asks":[{"price":"92401.0","size":"2.0","num_orders":1}]}"#,
+      ),
+      (
+        "v1.trade",
+        WsStream::Trade,
+        r#"{"event_time":"1797008271045564077","instrument":"BTC_USDT_Perp","is_taker_buyer":true,"size":"0.15","price":"92401.0","trade_id":"236249667-1","venue":"ORDERBOOK","is_rpi":false}"#,
+      ),
+      (
+        "v1.candle",
+        WsStream::Candle,
+        r#"{"open_time":"1797001200000000000","close_time":"1797001260000000000","open":"92000.0","close":"92100.0","high":"92150.0","low":"91950.0","volume_b":"12.5","volume_q":"1150625.0","trades":42,"instrument":"BTC_USDT_Perp"}"#,
+      ),
+      ("v1.order", WsStream::Order, order_json),
+      (
+        "v1.state",
+        WsStream::OrderState,
+        r#"{"order_id":"0x0102","client_order_id":"23042","order_state":{"status":"FILLED","reject_reason":"UNSPECIFIED","book_size":["0.0"],"traded_size":["1.0"],"update_time":"1797008271045564077","avg_fill_price":["92400.5"]}}"#,
+      ),
+      (
+        "v1.cancel",
+        WsStream::Cancel,
+        r#"{"sub_account_id":"8289849667772468","client_order_id":"23042","reason":"EXPIRED","update_time":"1797008271045564077","cancel_status":"EXPIRED"}"#,
+      ),
+      (
+        "v1.position",
+        WsStream::Position,
+        r#"{"event_time":"1797008271045564077","sub_account_id":"8289849667772468","instrument":"BTC_USDT_Perp","size":"0.5","notional":"46200.0","entry_price":"91000.0","mark_price":"92400.0","unrealized_pnl":"700.0","realized_pnl":"-12.5"}"#,
+      ),
+      (
+        "v1.fill",
+        WsStream::Fill,
+        r#"{"event_time":"1797008271045564077","sub_account_id":"8289849667772468","instrument":"BTC_USDT_Perp","is_buyer":false,"is_taker":true,"size":"0.25","price":"92400.0","fee":"11.55","trade_id":"236249667-2","order_id":"0x0102","venue":"RFQ","is_rpi":false}"#,
+      ),
+      (
+        "v1.transfer",
+        WsStream::Transfer,
+        r#"{"tx_id":"tx-1","from_account_id":"acc-1","from_sub_account_id":"0","to_account_id":"acc-1","to_sub_account_id":"8289849667772468","currency":"USDT","num_tokens":"1.0","event_time":"1797008271045564077","transfer_type":"STANDARD"}"#,
+      ),
+      (
+        "v1.deposit",
+        WsStream::Deposit,
+        r#"{"to_account_id":"acc-1","currency":"USDT","num_tokens":"1000.0","status":"COMPLETED"}"#,
+      ),
+      (
+        "v1.withdrawal",
+        WsStream::Withdrawal,
+        r#"{"tx_id":"wd-1","from_account_id":"acc-1","to_eth_address":"0xc73c0c2538fd9b833d20933ccc88fdaa74fcb0d0","currency":"USDT","num_tokens":"500.0","status":"PENDING"}"#,
+      ),
+    ];
+
+    for (idx, (stream_name, stream, feed_json)) in feed_cases.iter().enumerate() {
+      let with_prev = (idx & 1) == 1;
+      let json = if with_prev {
+        std::format!(
+          r#"{{"stream":"{stream_name}","selector":"sel-{idx}","sequence_number":"10","prev_sequence_number":"9","feed":{feed_json}}}"#
+        )
+      } else {
+        std::format!(
+          r#"{{"stream":"{stream_name}","selector":"sel-{idx}","sequence_number":"10","feed":{feed_json}}}"#
+        )
+      };
+      let msg: WsPushMessage = serde_json::from_str(&json).unwrap();
+      assert_eq!(msg.stream(), *stream);
+      assert_eq!(msg.is_contiguous_after(SequenceNumber::new(9)), with_prev);
+      let serialized = serde_json::to_string(&msg).unwrap();
+      let val: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+      let buffered: WsPushMessage = serde_json::from_value(val).unwrap();
+      assert_eq!(buffered, msg);
+      assert_eq!(buffered.into_event().stream(), *stream);
+    }
+
+    // WsPushMessage error paths (expecting, duplicates, unknown, missing).
+    assert!(serde_json::from_str::<WsPushMessage>("123").is_err());
+    assert!(
+      serde_json::from_str::<WsPushMessage>(
+        r#"{"stream":"v1.mini.d","stream":"v1.mini.d","selector":"s","sequence_number":"1","feed":{}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsPushMessage>(
+        r#"{"stream":"v1.mini.d","selector":"s","selector":"s","sequence_number":"1","feed":{}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsPushMessage>(
+        r#"{"stream":"v1.mini.d","selector":"s","sequence_number":"1","sequence_number":"2","feed":{}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsPushMessage>(
+        r#"{"stream":"v1.mini.d","selector":"s","sequence_number":"1","prev_sequence_number":"0","prev_sequence_number":"0","feed":{}}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsPushMessage>(
+        r#"{"stream":"v1.mini.d","selector":"s","sequence_number":"1"}"#
+      )
+      .is_err()
+    );
+    let push_extra = serde_json::from_str::<WsPushMessage>(
+      r#"{"stream":"v1.mini.d","selector":"s","sequence_number":"1","feed":{},"extra":1}"#,
+    );
+    #[cfg(feature = "strict-serde")]
+    assert!(push_extra.is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert!(push_extra.is_ok());
   }
 }

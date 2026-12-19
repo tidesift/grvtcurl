@@ -56,6 +56,50 @@ fn core_network_headers_and_clock() {
     tidecurl_utils::EndpointUrlError::Empty,
   );
   assert_eq!(err.field(), EndpointUrlField::EdgeRest);
+  assert!(std::format!("{err}").contains("edge_rest_url"));
+
+  for (host, expected) in [
+    (EndpointHost::EdgeRest, "edge-rest"),
+    (EndpointHost::MarketDataRest, "market-data-rest"),
+    (EndpointHost::TradesRest, "trades-rest"),
+    (EndpointHost::MarketDataWs, "market-data-ws"),
+    (EndpointHost::TradesWs, "trades-ws"),
+    (EndpointHost::MarketDataLiteWs, "market-data-lite-ws"),
+    (EndpointHost::TradesLiteWs, "trades-lite-ws"),
+  ] {
+    assert_eq!(std::format!("{host}"), expected);
+    for env in [
+      Environment::Mainnet,
+      Environment::Testnet,
+      Environment::Staging,
+      Environment::Dev,
+    ] {
+      assert!(!host.default_url(env).is_empty());
+    }
+  }
+
+  for (field, expected) in [
+    (EndpointUrlField::EdgeRest, "edge_rest_url"),
+    (EndpointUrlField::MarketDataRest, "market_data_rest_url"),
+    (EndpointUrlField::TradesRest, "trades_rest_url"),
+    (EndpointUrlField::MarketDataWs, "market_data_ws_url"),
+    (EndpointUrlField::TradesWs, "trades_ws_url"),
+    (
+      EndpointUrlField::MarketDataLiteWs,
+      "market_data_lite_ws_url",
+    ),
+    (EndpointUrlField::TradesLiteWs, "trades_lite_ws_url"),
+  ] {
+    assert_eq!(std::format!("{field}"), expected);
+  }
+
+  // Unrecognized header name and invalid numeric rate-limit headers are ignored cleanly.
+  let ignored = GrvtResponseHeaders::parse([
+    ("Content-Type", "application/json"),
+    ("X-RateLimit-Remaining", "not-a-num"),
+    ("X-RateLimit-Reset", "not-a-num"),
+  ]);
+  assert_eq!(ignored, GrvtResponseHeaders::default());
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -64,16 +108,17 @@ mod alloc_tests {
   use std::{format, vec};
 
   use grvtcurl_types::{
-    CurrencyId, CurrencySymbol, Decimal, Environment, InstrumentHash, InstrumentName,
-    NonZeroAddress, Nonce, SubAccountId, TimeInForce, TimestampMs, TimestampNs,
+    ApiError, CurrencyId, CurrencySymbol, Decimal, Environment, ErrorCode, InstrumentHash,
+    InstrumentName, NonZeroAddress, Nonce, SubAccountId, TimeInForce, TimestampMs, TimestampNs,
     rest::{market::Currency, trading::BuilderFeeSpec},
   };
 
   use crate::{
-    CookieSessionTracker, Eip712Domain, Eip712OrderLeg, EndpointHost, EndpointOptions,
-    EndpointUrlField, Endpoints, GrvtResponseHeaders, L2BookState, OrderSignPayload,
-    RateLimitBudget, SigningError, TransferSignPayload, WalletLoginSignPayload,
-    network::DEFAULT_SESSION_TTL_MS, parse_http_date_ms, parse_session_headers,
+    ApiErrorResponse, CookieSessionTracker, Eip712Domain, Eip712OrderLeg, EndpointHost,
+    EndpointOptions, EndpointUrlField, Endpoints, GrvtResponseHeaders, L2BookState,
+    OrderSignPayload, RateLimitBudget, SigningError, TransferSignPayload, WalletLoginSignPayload,
+    network::{DEFAULT_SESSION_REFRESH_LEAD_MS, DEFAULT_SESSION_TTL_MS},
+    parse_http_date_ms, parse_session_headers,
   };
 
   #[test]
@@ -344,6 +389,154 @@ mod alloc_tests {
     assert!(!book.is_synced());
     assert_eq!(book.best_bid(), None);
   }
+
+  #[test]
+  fn alloc_endpoints_rate_limit_dates_sessions_and_error_coverage() {
+    // Endpoints default, testnet, and all custom URL override branches.
+    assert_eq!(
+      EndpointOptions::default().resolve().unwrap(),
+      Endpoints::default()
+    );
+    let testnet = Endpoints::testnet();
+    assert_eq!(testnet.environment(), Environment::Testnet);
+    let overridden = EndpointOptions::official(Environment::Staging)
+      .with_market_data_rest_url("https://md.example.com")
+      .with_market_data_lite_ws_url("wss://md.example.com/ws/lite")
+      .with_trades_lite_ws_url("wss://tr.example.com/ws/lite")
+      .resolve()
+      .unwrap();
+    assert_eq!(
+      overridden.base_url_for(EndpointHost::MarketDataRest),
+      "https://md.example.com"
+    );
+    assert_eq!(
+      overridden.base_url_for(EndpointHost::MarketDataLiteWs),
+      "wss://md.example.com/ws/lite"
+    );
+    assert_eq!(
+      overridden.base_url_for(EndpointHost::TradesLiteWs),
+      "wss://tr.example.com/ws/lite"
+    );
+
+    // RateLimitBudget default, used(), and partial header sync branches.
+    let mut budget = RateLimitBudget::default();
+    assert_eq!(budget.used(1_000), 0);
+    assert_eq!(budget.try_acquire(1_000, 100), Ok(()));
+    assert_eq!(budget.used(1_000), 100);
+    let only_retry = GrvtResponseHeaders::parse([("retry-after", "2")]);
+    budget.sync_from_headers(1_000, &only_retry);
+    assert_eq!(
+      budget.retry_after(1_500, 1),
+      Some(Duration::from_millis(1_500))
+    );
+    let only_remaining =
+      GrvtResponseHeaders::parse([("x-ratelimit-remaining", "50"), ("x-ratelimit-reset", "10")]);
+    budget.sync_from_headers(4_000, &only_remaining);
+    assert!(budget.remaining(4_000) <= 50);
+
+    // parse_http_date_ms all 12 months, UTC, no weekday, and every rejection branch.
+    for month in [
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ] {
+      let s = format!("01 {month} 2026 00:00:00 UTC");
+      assert!(parse_http_date_ms(&s).is_some(), "month {month}");
+    }
+    assert_eq!(
+      parse_http_date_ms("Wed, 21-Oct-2026-extra 07:28:00 GMT"),
+      None
+    );
+    assert_eq!(parse_http_date_ms("Wed, 21 Oct 2026 07:28:00 PST"), None);
+    assert_eq!(parse_http_date_ms("Thu, 01 Jan 1969 00:00:00 GMT"), None);
+    assert_eq!(parse_http_date_ms("Thu, 32 Jan 2026 00:00:00 GMT"), None);
+    assert_eq!(parse_http_date_ms("Thu, 01 Foo 2026 00:00:00 GMT"), None);
+    assert_eq!(parse_http_date_ms("Thu, 01 Jan 2026 25:00:00 GMT"), None);
+    assert_eq!(parse_http_date_ms("Thu, 01 Jan 2026 00:00:00:00 GMT"), None);
+
+    // parse_session_headers fallback TTL, invalid Max-Age/Expires, unrelated & empty headers.
+    let now = TimestampMs::new(1_000_000);
+    let fallback_creds = parse_session_headers(
+      [
+        ("Content-Type", "application/json"),
+        ("Set-Cookie", "gravity=; Path=/"),
+        (
+          "Set-Cookie",
+          "gravity=tok_fallback; Max-Age=bad; Expires=not-a-date; HttpOnly",
+        ),
+        ("X-Grvt-Account-Id", "acc_fb"),
+      ],
+      now,
+      DEFAULT_SESSION_TTL_MS,
+    )
+    .unwrap();
+    assert_eq!(
+      fallback_creds.expires_at(),
+      TimestampMs::new(now.as_millis() + DEFAULT_SESSION_TTL_MS)
+    );
+
+    // CookieSessionTracker default, refresh_lead_ms, credentials, and expired auth_headers.
+    let mut tracker = CookieSessionTracker::default();
+    assert_eq!(tracker.refresh_lead_ms(), DEFAULT_SESSION_REFRESH_LEAD_MS);
+    assert!(tracker.credentials().is_none());
+    assert!(tracker.auth_headers(now).is_none());
+    tracker.update(fallback_creds);
+    assert!(tracker.credentials().is_some());
+    assert!(
+      tracker
+        .auth_headers(TimestampMs::new(now.as_millis() + DEFAULT_SESSION_TTL_MS))
+        .is_none()
+    );
+
+    // TransferSignPayload negative amount overflow and invalid address errors.
+    let usdt = Currency::new(CurrencyId::USDT, CurrencySymbol::from("USDT"), 6, 1_000_000);
+    assert!(matches!(
+      TransferSignPayload::try_new(
+        Environment::Mainnet,
+        "0x1111111111111111111111111111111111111111",
+        SubAccountId::MAIN,
+        "0x2222222222222222222222222222222222222222",
+        SubAccountId::new(1),
+        &usdt,
+        -Decimal::ONE,
+        Nonce::new(1),
+        TimestampNs::new(100),
+      ),
+      Err(SigningError::ScalingOverflow(_))
+    ));
+    assert!(matches!(
+      TransferSignPayload::try_new(
+        Environment::Mainnet,
+        "bad-addr",
+        SubAccountId::MAIN,
+        "0x2222222222222222222222222222222222222222",
+        SubAccountId::new(1),
+        &usdt,
+        Decimal::ONE,
+        Nonce::new(1),
+        TimestampNs::new(100),
+      ),
+      Err(SigningError::InvalidEvmAddress(_))
+    ));
+    assert!(matches!(
+      WalletLoginSignPayload::try_new(
+        Environment::Mainnet,
+        "0x1111111111111111111111111111111111111111",
+        Nonce::new(1),
+        TimestampNs::new(100),
+        TimestampNs::new(100),
+      ),
+      Err(SigningError::ExpirationWindowExceeded)
+    ));
+
+    // ApiErrorResponse message and auth helpers.
+    let api_resp = ApiErrorResponse::new(
+      401,
+      ApiError::new(ErrorCode::UNAUTHENTICATED, "need auth", 401),
+    );
+    assert_eq!(api_resp.message(), "need auth");
+    assert!(api_resp.is_auth_error());
+    assert!(!api_resp.is_rate_limit());
+    assert_eq!(api_resp.status(), 401);
+  }
 }
 
 #[cfg(all(feature = "serde", any(feature = "std", feature = "alloc")))]
@@ -359,12 +552,13 @@ mod serde_tests {
       account::{
         FillHistoryRequest, FundingPaymentHistoryRequest, GetAllInitialLeverageRequest,
         PositionsRequest, SetDeriskMmRatioRequest, SetInitialLeverageRequest,
-        SubAccountSummaryRequest,
+        SubAccountHistoryRequest, SubAccountSummaryRequest,
       },
       auth::{ApiKeyLoginRequest, WalletLoginRequest},
       market::{
-        AllInstrumentsRequest, FundingRateRequest, Instrument, InstrumentRequest, KlineRequest,
-        MiniTickerRequest, OrderBookRequest, TickerRequest, TradeHistoryRequest, TradesRequest,
+        AllInstrumentsRequest, FundingRateRequest, Instrument, InstrumentRequest,
+        InstrumentsRequest, KlineRequest, MiniTickerRequest, OrderBookRequest, TickerRequest,
+        TradeHistoryRequest, TradesRequest,
       },
       trading::{
         CancelAllOrdersRequest, CancelOnDisconnectRequest, CancelOrderRequest, CreateOrderRequest,
@@ -372,7 +566,8 @@ mod serde_tests {
       },
       transfer::{TransferRequest, WithdrawalRequest},
       vault::{
-        VaultInvestorSummaryRequest, VaultManagerInvestorHistoryRequest, VaultRedeemCancelRequest,
+        VaultBurnTokensRequest, VaultInvestRequest, VaultInvestorSummaryRequest,
+        VaultManagerInvestorHistoryRequest, VaultRedeemCancelRequest, VaultRedeemRequest,
         VaultRequest, VaultViewRedemptionQueueRequest,
       },
     },
@@ -381,18 +576,18 @@ mod serde_tests {
 
   use crate::{
     AuthRequirement, BookApplyOutcome, DecodeError, Eip712OrderLeg, EncodeError, EndpointHost,
-    HttpOperation, JsonCodec, L2BookState, SerdeJson, StreamSubscription, WsEvent, WsOutbound,
-    WsSession, WsSessionConfig,
+    HttpOperation, JsonCodec, L2BookState, SerdeJson, SigningError, StreamSubscription, WsEvent,
+    WsOutbound, WsProtocolError, WsSession, WsSessionConfig,
     http::{
       account::{
         GetAggregatedAccountSummary, GetAllInitialLeverage, GetFillHistory,
-        GetFundingAccountSummary, GetFundingPaymentHistory, GetPositions, GetSubAccountSummary,
-        SetDeriskMmRatio, SetInitialLeverage,
+        GetFundingAccountSummary, GetFundingPaymentHistory, GetPositions, GetSubAccountHistory,
+        GetSubAccountSummary, SetDeriskMmRatio, SetInitialLeverage,
       },
       auth::{ApiKeyLogin, WalletLogin},
       market::{
-        GetAllInstruments, GetCurrencies, GetFundingRate, GetInstrument, GetKlines, GetMiniTicker,
-        GetOrderBook, GetTicker, GetTradeHistory, GetTrades,
+        GetAllInstruments, GetCurrencies, GetFundingRate, GetInstrument, GetInstruments, GetKlines,
+        GetMiniTicker, GetOrderBook, GetTicker, GetTradeHistory, GetTrades,
       },
       trading::{
         CancelAllOrders, CancelOnDisconnect, CancelOrder, CreateOrder, GetOpenOrders, GetOrder,
@@ -1031,5 +1226,812 @@ mod serde_tests {
     assert_eq!(session.poll_event(), Some(WsEvent::Disconnected));
     assert_eq!(session.desired_subscriptions(), &[expected_sub]);
     assert!(session.confirmed_subscriptions().is_empty());
+  }
+
+  #[test]
+  fn all_http_operations_decode_validation_and_leg_error_coverage() {
+    let codec = SerdeJson;
+    let sub = SubAccountId::new(8_289_849_667_772_468);
+    let inst_name = InstrumentName::from("BTC_USDT_Perp");
+    let inst_json = br#"{
+      "instrument": "BTC_USDT_Perp",
+      "instrument_hash": "0x030501",
+      "base": "BTC",
+      "quote": "USDT",
+      "kind": "PERPETUAL",
+      "venues": ["ORDERBOOK"],
+      "settlement_period": "PERPETUAL",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "tick_size": "0.1",
+      "min_size": "0.001",
+      "create_time": "1700000000000000000",
+      "max_position_size": "100"
+    }"#;
+    let inst: Instrument = codec.decode_slice(inst_json).unwrap();
+
+    // Eip712OrderLeg::try_from_order_leg error paths: mismatched instrument, negative size/price.
+    let wrong_inst_leg = OrderLeg::new(
+      InstrumentName::from("ETH_USDT_Perp"),
+      Decimal::ONE,
+      Decimal::TEN,
+      true,
+    );
+    assert!(matches!(
+      Eip712OrderLeg::try_from_order_leg(&wrong_inst_leg, &inst),
+      Err(SigningError::ScalingOverflow(_))
+    ));
+    let neg_size_leg = OrderLeg::new(inst_name.clone(), -Decimal::ONE, Decimal::TEN, true);
+    assert!(matches!(
+      Eip712OrderLeg::try_from_order_leg(&neg_size_leg, &inst),
+      Err(SigningError::ScalingOverflow(_))
+    ));
+    let neg_price_leg = OrderLeg::new(inst_name.clone(), Decimal::ONE, -Decimal::ONE, true);
+    assert!(matches!(
+      Eip712OrderLeg::try_from_order_leg(&neg_price_leg, &inst),
+      Err(SigningError::ScalingOverflow(_))
+    ));
+
+    // Auth decode ok & error branches.
+    let api_login = ApiKeyLogin::new(ApiKeyLoginRequest::new("k"));
+    assert!(
+      api_login
+        .decode(
+          401,
+          br#"{"code":1000,"message":"bad key","status":401}"#,
+          &codec
+        )
+        .is_err()
+    );
+    let wallet_login = WalletLogin::new(WalletLoginRequest::new(
+      EvmAddress::try_new("0x1111111111111111111111111111111111111111").unwrap(),
+      sample_sig(27),
+    ));
+    assert_eq!(wallet_login.decode(200, b"{}", &codec).unwrap(), Empty);
+    assert!(
+      wallet_login
+        .decode(
+          400,
+          br#"{"code":1003,"message":"expired","status":400}"#,
+          &codec
+        )
+        .is_err()
+    );
+
+    // Market data encode & decode coverage.
+    assert!(
+      GetAllInstruments::default()
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .is_empty()
+    );
+    let get_insts = GetInstruments::new(InstrumentsRequest::default());
+    assert_eq!(
+      get_insts.encode(&codec).unwrap().path(),
+      "/full/v1/instruments"
+    );
+    assert!(
+      get_insts
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .is_empty()
+    );
+    let inst_env = std::format!(
+      r#"{{"result":{}}}"#,
+      core::str::from_utf8(inst_json).unwrap()
+    );
+    assert_eq!(
+      GetInstrument::new(InstrumentRequest::new(inst_name.clone()))
+        .decode(200, inst_env.as_bytes(), &codec)
+        .unwrap()
+        .instrument(),
+      &inst_name
+    );
+    assert_eq!(
+      GetMiniTicker::new(MiniTickerRequest::new(inst_name.clone()))
+        .decode(
+          200,
+          br#"{"result":{"instrument":"BTC_USDT_Perp","mark_price":"92400.5"}}"#,
+          &codec,
+        )
+        .unwrap()
+        .mark_price(),
+      Some(Decimal::from_str("92400.5").unwrap())
+    );
+    assert_eq!(
+      GetTicker::new(TickerRequest::new(inst_name.clone()))
+        .decode(
+          200,
+          br#"{"result":{"instrument":"BTC_USDT_Perp","mark_price":"92400.5"}}"#,
+          &codec,
+        )
+        .unwrap()
+        .mark_price(),
+      Some(Decimal::from_str("92400.5").unwrap())
+    );
+    let book_op = GetOrderBook::new(OrderBookRequest::new(inst_name.clone(), 10));
+    assert_eq!(book_op.encode(&codec).unwrap().path(), "/full/v1/book");
+    assert_eq!(
+      book_op
+        .decode(
+          200,
+          br#"{"result":{"event_time":"1","instrument":"BTC_USDT_Perp","bids":[],"asks":[]}}"#,
+          &codec,
+        )
+        .unwrap()
+        .instrument(),
+      &inst_name
+    );
+    let trades_op = GetTrades::new(TradesRequest::new(inst_name.clone(), 10));
+    assert_eq!(trades_op.encode(&codec).unwrap().path(), "/full/v1/trade");
+    assert!(
+      trades_op
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetTradeHistory::new(TradeHistoryRequest::new(inst_name.clone()))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+    assert!(
+      GetKlines::new(KlineRequest::new(
+        inst_name.clone(),
+        KlineInterval::Ci5m,
+        KlineType::Trade,
+      ))
+      .decode(500, b"boom", &codec)
+      .is_err()
+    );
+    assert!(
+      GetFundingRate::new(FundingRateRequest::new(inst_name.clone()))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+
+    // Account operations encode & decode coverage.
+    assert!(
+      GetPositions::new(PositionsRequest::new(sub))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetFillHistory::new(FillHistoryRequest::new(sub))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+    assert!(
+      GetFundingPaymentHistory::new(FundingPaymentHistoryRequest::new(sub))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+    assert_eq!(
+      GetSubAccountSummary::new(SubAccountSummaryRequest::new(sub))
+        .decode(
+          200,
+          br#"{"result":{"event_time":"1","sub_account_id":"8289849667772468","margin_type":"SIMPLE_CROSS_MARGIN","settle_currency":"USDT","unrealized_pnl":"0","total_equity":"100","initial_margin":"0","maintenance_margin":"0","available_balance":"100"}}"#,
+          &codec,
+        )
+        .unwrap()
+        .sub_account_id(),
+      sub
+    );
+    let sub_hist = GetSubAccountHistory::new(SubAccountHistoryRequest::new(sub));
+    assert_eq!(
+      sub_hist.encode(&codec).unwrap().path(),
+      "/full/v1/account_history"
+    );
+    assert!(
+      sub_hist
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+    assert_eq!(
+      GetFundingAccountSummary
+        .decode(
+          200,
+          br#"{"result":{"main_account_id":"acc1","total_equity":"100"}}"#,
+          &codec,
+        )
+        .unwrap()
+        .main_account_id()
+        .as_str(),
+      "acc1"
+    );
+    assert_eq!(
+      GetAggregatedAccountSummary
+        .decode(
+          200,
+          br#"{"result":{"main_account_id":"acc1","total_equity":"100"}}"#,
+          &codec,
+        )
+        .unwrap()
+        .main_account_id()
+        .as_str(),
+      "acc1"
+    );
+    let derisk_op = SetDeriskMmRatio::new(SetDeriskMmRatioRequest::new(sub, Decimal::from(2_u32)));
+    assert_eq!(
+      derisk_op.encode(&codec).unwrap().path(),
+      "/full/v1/set_derisk_mm_ratio"
+    );
+    assert!(
+      derisk_op
+        .decode(200, br#"{"result":{"ack":true}}"#, &codec)
+        .unwrap()
+        .ack()
+    );
+    assert!(
+      GetAllInitialLeverage::new(GetAllInitialLeverageRequest::new(sub))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      SetInitialLeverage::new(SetInitialLeverageRequest::new(
+        sub,
+        inst_name.clone(),
+        Decimal::TEN,
+      ))
+      .decode(200, br#"{"result":{"success":true}}"#, &codec)
+      .unwrap()
+      .success()
+    );
+
+    // Trading operations validation & decode coverage.
+    let empty_legs_order = Order::new(
+      sub,
+      TimeInForce::GoodTillTime,
+      ThinVec::empty(),
+      sample_sig(28),
+      OrderMetadata::new(ClientOrderId::from("cli-empty")),
+    );
+    assert!(matches!(
+      CreateOrder::new(CreateOrderRequest::new(empty_legs_order)).encode(&codec),
+      Err(EncodeError::InvalidParameter(_))
+    ));
+    let leg = OrderLeg::new(inst_name, Decimal::ONE, Decimal::TEN, true);
+    let valid_order = Order::new(
+      sub,
+      TimeInForce::GoodTillTime,
+      ThinVec::from(vec![leg]),
+      sample_sig(28),
+      OrderMetadata::new(ClientOrderId::from("cli-2")),
+    );
+    let order_bytes = codec.encode_vec(&valid_order).unwrap();
+    let order_json = core::str::from_utf8(&order_bytes).unwrap();
+    let order_env = std::format!(r#"{{"result":{order_json}}}"#);
+    assert_eq!(
+      CreateOrder::new(CreateOrderRequest::new(valid_order.clone()))
+        .decode(200, order_env.as_bytes(), &codec)
+        .unwrap(),
+      valid_order
+    );
+    assert!(
+      CancelAllOrders::new(CancelAllOrdersRequest::new(sub))
+        .decode(200, br#"{"result":{"ack":true}}"#, &codec)
+        .unwrap()
+        .ack()
+    );
+    assert!(
+      CancelOnDisconnect::new(CancelOnDisconnectRequest::new(sub))
+        .decode(200, br#"{"result":{"ack":true}}"#, &codec)
+        .unwrap()
+        .ack()
+    );
+    assert_eq!(
+      GetOrder::new(OrderRequest::new(sub).with_order_id(OrderId::from("0x1")))
+        .decode(200, order_env.as_bytes(), &codec)
+        .unwrap(),
+      valid_order
+    );
+    assert!(
+      GetOpenOrders::new(grvtcurl_types::rest::trading::OpenOrdersRequest::new(sub))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetOrderHistory::new(grvtcurl_types::rest::trading::OrderHistoryRequest::new(sub))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+
+    // Transfer & withdrawal operations validation & decode coverage.
+    let bad_xfer = Transfer::new(TransferRequest::new(
+      AccountId::from("acc1"),
+      SubAccountId::MAIN,
+      AccountId::from("acc1"),
+      sub,
+      CurrencySymbol::from("USDT"),
+      Decimal::ZERO,
+      sample_sig(27),
+    ));
+    assert!(matches!(
+      bad_xfer.encode(&codec),
+      Err(EncodeError::InvalidParameter(_))
+    ));
+    let ok_xfer = Transfer::new(TransferRequest::new(
+      AccountId::from("acc1"),
+      SubAccountId::MAIN,
+      AccountId::from("acc1"),
+      sub,
+      CurrencySymbol::from("USDT"),
+      Decimal::TEN,
+      sample_sig(27),
+    ));
+    assert!(
+      ok_xfer
+        .decode(200, br#"{"result":{"ack":true,"tx_id":"tx-1"}}"#, &codec)
+        .unwrap()
+        .ack()
+    );
+    assert!(
+      GetTransferHistory::default()
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+    assert!(
+      GetDepositHistory::default()
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+    let bad_wd = Withdraw::new(WithdrawalRequest::new(
+      AccountId::from("acc1"),
+      EvmAddress::try_new("0x2222222222222222222222222222222222222222").unwrap(),
+      CurrencySymbol::from("USDT"),
+      Decimal::ZERO,
+      sample_sig(28),
+    ));
+    assert!(matches!(
+      bad_wd.encode(&codec),
+      Err(EncodeError::InvalidParameter(_))
+    ));
+    let ok_wd = Withdraw::new(WithdrawalRequest::new(
+      AccountId::from("acc1"),
+      EvmAddress::try_new("0x2222222222222222222222222222222222222222").unwrap(),
+      CurrencySymbol::from("USDT"),
+      Decimal::TEN,
+      sample_sig(28),
+    ));
+    assert!(
+      ok_wd
+        .decode(200, br#"{"result":{"ack":true}}"#, &codec)
+        .unwrap()
+        .ack()
+    );
+    assert!(
+      GetWithdrawalHistory::default()
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .result()
+        .is_empty()
+    );
+
+    // Vault operations validation, encode (Invest/BurnTokens/Redeem), and decode coverage.
+    assert!(
+      SubmitVaultAction::new(VaultRequest::Invest(VaultInvestRequest::new(
+        AccountId::from("acc1"),
+        VaultId::from("v1"),
+        CurrencySymbol::from("USDT"),
+        Decimal::ZERO,
+        sample_sig(27),
+      )))
+      .encode(&codec)
+      .is_err()
+    );
+    let v_invest = SubmitVaultAction::new(VaultRequest::Invest(VaultInvestRequest::new(
+      AccountId::from("acc1"),
+      VaultId::from("v1"),
+      CurrencySymbol::from("USDT"),
+      Decimal::TEN,
+      sample_sig(27),
+    )));
+    assert_eq!(
+      v_invest.encode(&codec).unwrap().path(),
+      "/full/v1/vault_invest"
+    );
+    assert!(
+      v_invest
+        .decode(200, br#"{"result":{"ack":true}}"#, &codec)
+        .unwrap()
+        .ack()
+    );
+
+    assert!(
+      SubmitVaultAction::new(VaultRequest::BurnTokens(VaultBurnTokensRequest::new(
+        AccountId::from("acc1"),
+        VaultId::from("v1"),
+        CurrencySymbol::from("USDT"),
+        Decimal::ZERO,
+        sample_sig(27),
+      )))
+      .encode(&codec)
+      .is_err()
+    );
+    assert_eq!(
+      SubmitVaultAction::new(VaultRequest::BurnTokens(VaultBurnTokensRequest::new(
+        AccountId::from("acc1"),
+        VaultId::from("v1"),
+        CurrencySymbol::from("USDT"),
+        Decimal::TEN,
+        sample_sig(27),
+      )))
+      .encode(&codec)
+      .unwrap()
+      .path(),
+      "/full/v1/vault_burn_tokens"
+    );
+
+    assert!(
+      SubmitVaultAction::new(VaultRequest::Redeem(VaultRedeemRequest::new(
+        AccountId::from("acc1"),
+        VaultId::from("v1"),
+        CurrencySymbol::from("USDT"),
+        Decimal::ZERO,
+        sample_sig(27),
+      )))
+      .encode(&codec)
+      .is_err()
+    );
+    assert_eq!(
+      SubmitVaultAction::new(VaultRequest::Redeem(VaultRedeemRequest::new(
+        AccountId::from("acc1"),
+        VaultId::from("v1"),
+        CurrencySymbol::from("USDT"),
+        Decimal::TEN,
+        sample_sig(27),
+      )))
+      .encode(&codec)
+      .unwrap()
+      .path(),
+      "/full/v1/vault_redeem"
+    );
+
+    assert_eq!(
+      GetVaultInvestorSummary::new(VaultInvestorSummaryRequest::new(
+        AccountId::from("acc1"),
+        VaultId::from("v1"),
+      ))
+      .decode(
+        200,
+        br#"{"result":{"vault_id":"v1","investor_id":"acc1","num_lp_tokens":"10","share_price":"1.05"}}"#,
+        &codec,
+      )
+      .unwrap()
+      .vault_id()
+      .as_str(),
+      "v1"
+    );
+    assert!(
+      GetVaultRedemptionQueue::new(VaultViewRedemptionQueueRequest::new(VaultId::from("v1")))
+        .decode(200, br#"{"result":[]}"#, &codec)
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+      GetVaultManagerInvestorHistory::new(VaultManagerInvestorHistoryRequest::new(VaultId::from(
+        "v1"
+      )))
+      .decode(200, br#"{"result":[]}"#, &codec)
+      .unwrap()
+      .result()
+      .is_empty()
+    );
+  }
+
+  #[test]
+  fn l2_book_and_ws_session_edge_branches_coverage() {
+    struct BadUtf8Codec;
+
+    impl JsonCodec for BadUtf8Codec {
+      fn encode_vec<T: serde::Serialize + ?Sized>(
+        &self,
+        _value: &T,
+      ) -> Result<std::vec::Vec<u8>, tidecurl_utils::JsonError> {
+        Ok(vec![0xff, 0xfe])
+      }
+
+      fn decode_slice<T: serde::de::DeserializeOwned>(
+        &self,
+        _bytes: &[u8],
+      ) -> Result<T, tidecurl_utils::JsonError> {
+        Err(tidecurl_utils::JsonError::new("unused"))
+      }
+    }
+
+    let codec = SerdeJson;
+    let inst = InstrumentName::from("BTC_USDT_Perp");
+    let mut book = L2BookState::new(inst.clone());
+    assert_eq!(book.instrument(), &inst);
+    assert_eq!(book.book().bid_levels(), 0);
+    assert_eq!(book.mid_price(), None);
+
+    let delta_msg: WsPushMessage = codec
+      .decode_slice(
+        br#"{
+          "stream": "v1.book.d",
+          "selector": "BTC_USDT_Perp@500",
+          "sequence_number": "10",
+          "feed": {
+            "event_time": "1",
+            "instrument": "BTC_USDT_Perp",
+            "bids": [{"price": "95000.0", "size": "1.0", "num_orders": 1}],
+            "asks": [{"price": "95002.0", "size": "2.0", "num_orders": 1}]
+          }
+        }"#,
+      )
+      .unwrap();
+    // Unsynced book ignores non-zero delta as AwaitingSnapshot.
+    assert_eq!(
+      book.apply_push(&delta_msg),
+      BookApplyOutcome::AwaitingSnapshot
+    );
+
+    // Delta with sequence_number == 0 acts as a snapshot.
+    let zero_delta: WsPushMessage = codec
+      .decode_slice(
+        br#"{
+          "stream": "v1.book.d",
+          "selector": "BTC_USDT_Perp@500",
+          "sequence_number": "0",
+          "feed": {
+            "event_time": "1",
+            "instrument": "BTC_USDT_Perp",
+            "bids": [{"price": "95000.0", "size": "1.0", "num_orders": 1}],
+            "asks": [{"price": "95002.0", "size": "2.0", "num_orders": 1}]
+          }
+        }"#,
+      )
+      .unwrap();
+    assert_eq!(
+      book.apply_push(&zero_delta),
+      BookApplyOutcome::AppliedSnapshot
+    );
+    assert_eq!(
+      book.mid_price(),
+      Some(Decimal::from_str("95001.0").unwrap())
+    );
+    assert_eq!(book.top_bids(5).len(), 1);
+    assert_eq!(book.top_asks(5).len(), 1);
+
+    // First delta after snapshot advances sequence to 10; next delta without prev_sequence uses
+    // checked_next (11 ok, 15 gap).
+    assert_eq!(book.apply_push(&delta_msg), BookApplyOutcome::AppliedDelta);
+    let contiguous_no_prev: WsPushMessage = codec
+      .decode_slice(
+        br#"{
+          "stream": "v1.book.d",
+          "selector": "BTC_USDT_Perp@500",
+          "sequence_number": "11",
+          "feed": {"event_time": "2", "instrument": "BTC_USDT_Perp", "bids": [], "asks": []}
+        }"#,
+      )
+      .unwrap();
+    assert_eq!(
+      book.apply_push(&contiguous_no_prev),
+      BookApplyOutcome::AppliedDelta
+    );
+    let gap_no_prev: WsPushMessage = codec
+      .decode_slice(
+        br#"{
+          "stream": "v1.book.d",
+          "selector": "BTC_USDT_Perp@500",
+          "sequence_number": "15",
+          "feed": {"event_time": "3", "instrument": "BTC_USDT_Perp", "bids": [], "asks": []}
+        }"#,
+      )
+      .unwrap();
+    assert_eq!(
+      book.apply_push(&gap_no_prev),
+      BookApplyOutcome::SequenceGap {
+        expected_prev: SequenceNumber::new(11),
+        received: SequenceNumber::new(15),
+      }
+    );
+
+    // Non-book push or different instrument is IgnoredOther.
+    let mini_msg: WsPushMessage = codec
+      .decode_slice(
+        br#"{"stream":"v1.mini.d","selector":"BTC_USDT_Perp@500","sequence_number":"1","feed":{"mark_price":"95000.0"}}"#,
+      )
+      .unwrap();
+    assert_eq!(book.apply_push(&mini_msg), BookApplyOutcome::IgnoredOther);
+    let other_inst: WsPushMessage = codec
+      .decode_slice(
+        br#"{"stream":"v1.book.s","selector":"ETH_USDT_Perp@500-10","sequence_number":"0","feed":{"event_time":"1","instrument":"ETH_USDT_Perp","bids":[],"asks":[]}}"#,
+      )
+      .unwrap();
+    assert_eq!(book.apply_push(&other_inst), BookApplyOutcome::IgnoredOther);
+
+    // WsSession edge branches.
+    let mut session = WsSession::new(WsSessionConfig::default());
+    assert!(!session.is_connected());
+    assert!(!session.config().use_global_sequence_number());
+    // Tick while disconnected is a no-op.
+    session.tick(50_000);
+    assert_eq!(session.poll_outbound(), None);
+
+    let sel1 = WsSelector::Rate(WsRateSelector::new(inst.clone(), 500));
+    let sel2 = WsSelector::Rate(WsRateSelector::new(
+      InstrumentName::from("ETH_USDT_Perp"),
+      500,
+    ));
+    // Unsubscribe while disconnected returns None.
+    assert_eq!(
+      session
+        .unsubscribe(WsStream::BookDelta, [sel1.clone()], &codec)
+        .unwrap(),
+      None
+    );
+
+    session.on_connected(1_000, &codec).unwrap();
+    assert!(session.is_connected());
+    assert_eq!(session.poll_event(), Some(WsEvent::Connected));
+
+    // Subscribe while connected -> Some(id); duplicate subscribe -> None.
+    let sub_id = session
+      .subscribe(WsStream::BookDelta, [sel1.clone()], &codec)
+      .unwrap();
+    assert!(sub_id.is_some());
+    assert!(matches!(
+      session.poll_outbound(),
+      Some(WsOutbound::SendText(_))
+    ));
+    assert_eq!(
+      session
+        .subscribe(WsStream::BookDelta, [sel1.clone()], &codec)
+        .unwrap(),
+      None
+    );
+
+    // Unsubscribe unknown selector -> None; known selector -> Some(id).
+    assert_eq!(
+      session
+        .unsubscribe(WsStream::BookDelta, [sel2], &codec)
+        .unwrap(),
+      None
+    );
+    let unsub_id = session
+      .unsubscribe(WsStream::BookDelta, [sel1], &codec)
+      .unwrap();
+    assert!(unsub_id.is_some());
+    assert!(matches!(
+      session.poll_outbound(),
+      Some(WsOutbound::SendText(_))
+    ));
+
+    // Whitespace-only text frame is ignored.
+    session.on_text("   \r\n  ", 1_100, &codec).unwrap();
+    assert_eq!(session.poll_event(), None);
+    session.on_pong(1_150);
+
+    // SubscribeAck containing an undesired sub and an unsub entry.
+    session
+      .on_text(
+        r#"{"jsonrpc":"2.0","id":1,"method":"subscribe","result":{"stream":"v1.book.d","subs":["UNKNOWN@500"],"unsubs":["BTC_USDT_Perp@500"]}}"#,
+        1_200,
+        &codec,
+      )
+      .unwrap();
+    assert!(matches!(
+      session.poll_event(),
+      Some(WsEvent::SubscribeAck(_))
+    ));
+
+    // Snapshot push (sequence_number == "0") tracked by track_push_sequence.
+    session
+      .on_text(
+        r#"{"stream":"v1.book.s","selector":"BTC_USDT_Perp@500-10","sequence_number":"0","feed":{"event_time":"1","instrument":"BTC_USDT_Perp","bids":[],"asks":[]}}"#,
+        1_250,
+        &codec,
+      )
+      .unwrap();
+    assert!(matches!(session.poll_event(), Some(WsEvent::Push(_))));
+
+    // Trade WS RPC send helpers (create_order invalid/valid, cancel_all, cancel_on_disconnect).
+    let sub_acc = SubAccountId::new(1);
+    let leg = OrderLeg::new(inst, Decimal::ONE, Decimal::TEN, true);
+    let bad_order = Order::new(
+      sub_acc,
+      TimeInForce::GoodTillTime,
+      ThinVec::from(vec![leg.clone()]),
+      sample_sig(26),
+      OrderMetadata::new(ClientOrderId::from("c-bad")),
+    );
+    assert!(
+      session
+        .send_create_order(CreateOrderRequest::new(bad_order), &codec)
+        .is_err()
+    );
+    let ok_order = Order::new(
+      sub_acc,
+      TimeInForce::GoodTillTime,
+      ThinVec::from(vec![leg]),
+      sample_sig(28),
+      OrderMetadata::new(ClientOrderId::from("c-ok")),
+    );
+    let create_id = session
+      .send_create_order(CreateOrderRequest::new(ok_order.clone()), &codec)
+      .unwrap();
+    assert!(matches!(
+      session.poll_outbound(),
+      Some(WsOutbound::SendText(_))
+    ));
+    let _ = session
+      .send_cancel_all_orders(CancelAllOrdersRequest::new(sub_acc), &codec)
+      .unwrap();
+    assert!(matches!(
+      session.poll_outbound(),
+      Some(WsOutbound::SendText(_))
+    ));
+    let _ = session
+      .send_cancel_on_disconnect(CancelOnDisconnectRequest::new(sub_acc), &codec)
+      .unwrap();
+    assert!(matches!(
+      session.poll_outbound(),
+      Some(WsOutbound::SendText(_))
+    ));
+
+    // Non-UTF-8 codec output rejected with DecodeError::InvalidUtf8.
+    assert!(matches!(
+      session.send_cancel_all_orders(CancelAllOrdersRequest::new(sub_acc), &BadUtf8Codec),
+      Err(WsProtocolError::Decode(DecodeError::InvalidUtf8(_)))
+    ));
+
+    // Trade WS RpcOrderResponse success + RpcError fallbacks on Order and Ack frames + unrecognized.
+    let order_bytes = codec.encode_vec(&ok_order).unwrap();
+    let order_str = core::str::from_utf8(&order_bytes).unwrap();
+    let cid = create_id.get();
+    let order_ok_frame = std::format!(
+      r#"{{"jsonrpc":"2.0","id":{cid},"method":"v1/create_order","result":{order_str}}}"#
+    );
+    session.on_text(&order_ok_frame, 1_300, &codec).unwrap();
+    assert!(matches!(
+      session.poll_event(),
+      Some(WsEvent::RpcOrderResponse(_))
+    ));
+
+    let order_err_frame = std::format!(
+      r#"{{"jsonrpc":"2.0","id":20,"result":{order_str},"error":{{"code":1003,"message":"order err","status":400}}}}"#
+    );
+    session.on_text(&order_err_frame, 1_310, &codec).unwrap();
+    assert!(matches!(
+      session.poll_event(),
+      Some(WsEvent::RpcError { .. })
+    ));
+
+    let ack_err_frame = r#"{"jsonrpc":"2.0","id":21,"result":{"ack":true},"error":{"code":1003,"message":"ack err","status":400}}"#;
+    session.on_text(ack_err_frame, 1_320, &codec).unwrap();
+    assert!(matches!(
+      session.poll_event(),
+      Some(WsEvent::RpcError { .. })
+    ));
+
+    // JSON-RPC frame with neither result nor error, and malformed JSON.
+    assert!(
+      session
+        .on_text(r#"{"jsonrpc":"2.0","id":22}"#, 1_330, &codec)
+        .is_err()
+    );
+    assert!(session.on_text("not-json", 1_340, &codec).is_err());
   }
 }

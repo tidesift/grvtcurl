@@ -499,7 +499,7 @@ pub struct TransferSignPayload {
   to_account: EvmAddress,
   /// Destination sub-account ID (`0` for main funding account or withdrawals).
   to_sub_account: SubAccountId,
-  /// Numeric GRVT currency ID (`uint8 tokenCurrency`, e.g. `3` for `USDT`).
+  /// Numeric GRVT currency ID (`tokenCurrency`, e.g. `3` for `USDT`, `256` for `GHYLD`).
   token_currency: CurrencyId,
   /// Token amount scaled by `floor(amount * 10^balance_decimals)` (`uint64 numTokens`).
   num_tokens: u64,

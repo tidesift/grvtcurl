@@ -9,6 +9,15 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### Fixed
+
+- **Breaking (`grvtcurl-types`):** widen `CurrencyId` from `u8` to `u32` so live GRVT currency identifiers above `255` (such as `256` for `GHYLD` on Mainnet and `65535` on Testnet) deserialize without overflow.
+- **Breaking (`grvtcurl-types`):** align `Instrument`, `Ticker`, `LiteTicker`, `FundingRate`, and market-data enums with live GRVT Mainnet and Testnet wire responses under `strict-serde`:
+  - `Instrument::settlement_period` and `Instrument::max_position_size` are now `Option<_>` (omitted on `SPOT_SWAP` instruments), and `Instrument` gains optional `guaranteed_exit_band`, `spread_penalty_tolerance`, `funding_cap_adjustment_time`, `funding_cap_adjustment_value`, and `triple_swap_day` (`DayOfWeek`).
+  - `FundingRate::funding_rate` is now `Option<Decimal>` (omitted on `STABLE_PERP` instruments), and `FundingRate` gains optional `funding_type` (`FundingType`), `funding_rate_long_apr_pct`, `funding_rate_short_apr_pct`, and `funding_multiplier`.
+  - `Ticker` and `LiteTicker` gain optional `long_open_interest` (`lo`), `short_open_interest` (`so`), `funding_rate_long_apr_pct` (`fr3`), and `funding_rate_short_apr_pct` (`fr4`).
+  - Add `DayOfWeek`, `FundingType`, `Kind::SpotSwap`, `AssetClass::{Fx, EquityNasdaq, EquityNyse, EquityKrx, CommodityCme, PreIpo}`, `InstrumentStatus::{Maintenance, Pending}`, and `MarketSession::{AfterMarket, Close}`.
+
 ### Changed
 
 - **Breaking (`grvtcurl::http`):** preserve the full HTTP response (status, version, headers, and raw body on failure) across typed HTTP calls:

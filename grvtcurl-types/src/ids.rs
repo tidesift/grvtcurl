@@ -66,9 +66,9 @@ int_id_newtype!(
 );
 
 int_id_newtype!(
-  /// Numeric GRVT currency identifier (`u8`, e.g., `USDT = 3`) required for `Transfer` and
-  /// `Withdrawal` EIP-712 signing.
-  CurrencyId(u8)
+  /// Numeric GRVT currency identifier (`u32`, e.g., `USDT = 3`, `GHYLD = 256`) required for
+  /// `Transfer` and `Withdrawal` EIP-712 signing.
+  CurrencyId(u32)
 );
 
 impl CurrencyId {

@@ -10,8 +10,8 @@ pub use crate::error::{ApiError, PaginatedResult, ResultEnvelope};
 use crate::{
   decimal::Decimal,
   enums::{
-    AssetClass, InstrumentStatus, Kind, KlineInterval, KlineType, MarketSession, SettlementPeriod,
-    Venue,
+    AssetClass, DayOfWeek, FundingType, InstrumentStatus, Kind, KlineInterval, KlineType,
+    MarketSession, SettlementPeriod, Venue,
   },
   ids::{CurrencyId, CurrencySymbol, Cursor, InstrumentHash, InstrumentName, TimestampNs, TradeId},
 };
@@ -278,14 +278,14 @@ pub struct FundingRateRequest {
 
 /// Supported currency registry entry returned by `POST /full/v1/currency`.
 ///
-/// Supplies `id` (`uint8`) and `balance_decimals` (e.g., `USDT`: `id = 3`, `balance_decimals = 6`)
+/// Supplies `id` (`u32`) and `balance_decimals` (e.g., `USDT`: `id = 3`, `balance_decimals = 6`)
 /// required when signing EIP-712 `Transfer` and `Withdrawal` payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct Currency {
-  /// Numeric currency identifier (`uint8`, e.g., `3` for `USDT`).
+  /// Numeric currency identifier (`u32`, e.g., `3` for `USDT`, `256` for `GHYLD`).
   id: CurrencyId,
   /// Currency ticker symbol (for example, `"USDT"`).
   symbol: CurrencySymbol,
@@ -314,13 +314,17 @@ pub struct Instrument {
   base: CurrencySymbol,
   /// Quote / settlement currency symbol.
   quote: CurrencySymbol,
-  /// Derivative contract kind (`PERPETUAL`, `FUTURE`, `CALL`, `PUT`, `STABLE_PERP`).
+  /// Instrument kind (`PERPETUAL`, `FUTURE`, `CALL`, `PUT`, `SPOT_SWAP`, `STABLE_PERP`).
   kind: Kind,
   /// Supported execution venues (`ORDERBOOK`, `RFQ`).
   #[view(get(const = false))]
   venues: ThinVec<Venue>,
-  /// Expiry or funding settlement schedule.
-  settlement_period: SettlementPeriod,
+  /// Expiry or funding settlement schedule (absent for `SPOT_SWAP` instruments).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  settlement_period: Option<SettlementPeriod>,
   /// Base quantity exponent (`contractSize = floor(size * 10^base_decimals)`; may be negative).
   base_decimals: i32,
   /// Quote currency decimal precision.
@@ -331,9 +335,13 @@ pub struct Instrument {
   min_size: Decimal,
   /// Listing creation timestamp in Unix nanoseconds.
   create_time: TimestampNs,
-  /// Maximum allowed position size in base units.
-  max_position_size: Decimal,
-  /// Funding settlement cadence in hours (for example, `8`, `4`, or `1`).
+  /// Maximum allowed position size in base units (absent for `SPOT_SWAP` instruments).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  max_position_size: Option<Decimal>,
+  /// Funding settlement cadence in hours (for example, `8`, `4`, `24`, or `1`).
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
@@ -357,7 +365,8 @@ pub struct Instrument {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   min_notional: Option<Decimal>,
-  /// Underlying asset class (`CRYPTO`, `COMMODITY`, `EQUITY`, etc.).
+  /// Underlying asset class (`CRYPTO`, `COMMODITY`, `EQUITY`, `COMMODITY_CME`, `EQUITY_NASDAQ`,
+  /// etc.).
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
@@ -375,6 +384,36 @@ pub struct Instrument {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   session: Option<MarketSession>,
+  /// Guaranteed exit band expressed in percentage points (`STABLE_PERP`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  guaranteed_exit_band: Option<Decimal>,
+  /// Spread penalty tolerance expressed in percentage points (`STABLE_PERP`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  spread_penalty_tolerance: Option<Decimal>,
+  /// Unix nanosecond timestamp at which a scheduled funding cap adjustment takes effect.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_cap_adjustment_time: Option<TimestampNs>,
+  /// Scheduled daily funding cap adjustment value.
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_cap_adjustment_value: Option<Decimal>,
+  /// Weekday whose daily funding charge covers three weekend days (`STABLE_PERP`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  triple_swap_day: Option<DayOfWeek>,
 }
 
 /// Lightweight BBO + mark/index/last/mid ticker returned by `POST /full/v1/mini` and WebSocket
@@ -633,12 +672,36 @@ pub struct Ticker {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   status: Option<InstrumentStatus>,
-  /// Current market trading session (for example, `"REGULAR"`).
+  /// Current market trading session (for example, `"REGULAR"` or `"CLOSE"`).
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   session: Option<MarketSession>,
+  /// Long open interest in base asset units (excluding qualified makers and DMMs).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  long_open_interest: Option<Decimal>,
+  /// Short open interest in base asset units (excluding qualified makers and DMMs).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  short_open_interest: Option<Decimal>,
+  /// Indicative annualized funding rate in percent for retail longs (`STABLE_PERP`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_rate_long_apr_pct: Option<Decimal>,
+  /// Indicative annualized funding rate in percent for retail shorts (`STABLE_PERP`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_rate_short_apr_pct: Option<Decimal>,
 }
 
 /// Single L2 price level inside [`OrderBook`].
@@ -756,8 +819,11 @@ pub struct Kline {
 
 /// Historical funding rate row returned by `POST /full/v1/funding`.
 ///
-/// **Live wire quirk:** the 8-hour average field is named `funding_rate_8_h_avg` (with an
-/// underscore between `8` and `h`), unlike [`Ticker::funding_rate_8h_avg`].
+/// **Live wire quirks:**
+/// - The deprecated 8-hour average field is named `funding_rate_8_h_avg` (with an underscore
+///   between `8` and `h`), unlike [`Ticker::funding_rate_8h_avg`].
+/// - `STABLE_PERP` instruments omit `funding_rate` and `funding_rate_8_h_avg` and instead emit
+///   `funding_rate_long_apr_pct`, `funding_rate_short_apr_pct`, and `funding_multiplier`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(get(const, attrs(inline)))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -765,11 +831,15 @@ pub struct Kline {
 pub struct FundingRate {
   /// Instrument symbol.
   instrument: InstrumentName,
-  /// Settled funding rate for the interval.
-  funding_rate: Decimal,
+  /// Settled funding rate for the interval (absent on `STABLE_PERP` instruments).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_rate: Option<Decimal>,
   /// Funding settlement timestamp in Unix nanoseconds.
   funding_time: TimestampNs,
-  /// Mark price recorded at funding settlement.
+  /// Mark price recorded at funding settlement (index price for `STABLE_PERP`).
   #[cfg_attr(
     feature = "serde",
     serde(default, skip_serializing_if = "Option::is_none")
@@ -791,6 +861,31 @@ pub struct FundingRate {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   funding_interval_hours: Option<u32>,
+  /// Annualized funding rate in percent for retail longs (`STABLE_PERP`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_rate_long_apr_pct: Option<Decimal>,
+  /// Annualized funding rate in percent for retail shorts (`STABLE_PERP`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_rate_short_apr_pct: Option<Decimal>,
+  /// Number of funding days covered by this charge (`3` on triple-swap day, `1` otherwise;
+  /// `STABLE_PERP`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_multiplier: Option<u32>,
+  /// Funding settlement classification (for example, `"REGULAR"`).
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  funding_type: Option<FundingType>,
 }
 
 /// Opt-in `/lite/v1` compact wire models (`et`, `i`, `bb`, `bb1`, `ba`, `ba1`, ...) converting
@@ -1138,6 +1233,30 @@ pub mod lite {
       serde(rename = "s1", default, skip_serializing_if = "Option::is_none")
     )]
     session: Option<MarketSession>,
+    /// Long open interest in base units (wire key `"lo"`).
+    #[cfg_attr(
+      feature = "serde",
+      serde(rename = "lo", default, skip_serializing_if = "Option::is_none")
+    )]
+    long_open_interest: Option<Decimal>,
+    /// Short open interest in base units (wire key `"so"`).
+    #[cfg_attr(
+      feature = "serde",
+      serde(rename = "so", default, skip_serializing_if = "Option::is_none")
+    )]
+    short_open_interest: Option<Decimal>,
+    /// Annualized retail long funding APR percentage (wire key `"fr3"`, `STABLE_PERP`).
+    #[cfg_attr(
+      feature = "serde",
+      serde(rename = "fr3", default, skip_serializing_if = "Option::is_none")
+    )]
+    funding_rate_long_apr_pct: Option<Decimal>,
+    /// Annualized retail short funding APR percentage (wire key `"fr4"`, `STABLE_PERP`).
+    #[cfg_attr(
+      feature = "serde",
+      serde(rename = "fr4", default, skip_serializing_if = "Option::is_none")
+    )]
+    funding_rate_short_apr_pct: Option<Decimal>,
   }
 
   impl LiteTicker {
@@ -1174,6 +1293,10 @@ pub mod lite {
         next_funding_time: self.next_funding_time,
         status: self.status,
         session: self.session,
+        long_open_interest: self.long_open_interest,
+        short_open_interest: self.short_open_interest,
+        funding_rate_long_apr_pct: self.funding_rate_long_apr_pct,
+        funding_rate_short_apr_pct: self.funding_rate_short_apr_pct,
       }
     }
   }

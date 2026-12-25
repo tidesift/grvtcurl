@@ -369,11 +369,13 @@ fn http_helpers_rate_limit_session_parsing_and_raw_request_builder() {
 
   // parse_session_response success and missing-header error paths.
   let ok_login = login_response("jwt_abc", "acc_99");
-  let parsed = parse_session_response(&ok_login, TimestampMs::new(1_000_000)).unwrap();
+  let parsed = parse_session_response(ok_login.headers(), TimestampMs::new(1_000_000)).unwrap();
   assert_eq!(parsed.gravity_cookie(), "jwt_abc");
   assert_eq!(parsed.account_id().as_str(), "acc_99");
   assert_eq!(parsed.expires_at(), TimestampMs::new(1_000_000 + 3_600_000));
-  assert!(parse_session_response(&raw_response(200, b"{}"), TimestampMs::new(1_000)).is_err());
+  assert!(
+    parse_session_response(raw_response(200, b"{}").headers(), TimestampMs::new(1_000)).is_err()
+  );
 
   // parse_rate_limit_headers extracts Retry-After and X-RateLimit-*.
   let mut rl_headers = HeaderMap::new();
@@ -395,7 +397,7 @@ fn http_helpers_rate_limit_session_parsing_and_raw_request_builder() {
     rl_headers,
     b"{}".to_vec(),
   );
-  let rl = parse_rate_limit_headers(&rl_resp);
+  let rl = parse_rate_limit_headers(rl_resp.headers());
   assert_eq!(rl.retry_after(), Some(Duration::from_secs(12)));
   assert_eq!(rl.ratelimit_remaining(), Some(450));
   assert_eq!(rl.ratelimit_reset_secs(), Some(60));
@@ -463,23 +465,30 @@ fn http_clients_sync_async_accessors_sessions_codecs_and_errors() {
   sync_client.set_session(creds.clone());
   let currencies = sync_client
     .execute_with_codec(&GetCurrencies, &DefaultJsonCodec::default())
-    .unwrap();
+    .unwrap()
+    .into_body();
   assert_eq!(currencies.len(), 1);
 
   let dec_err = sync_client.execute(&GetCurrencies).unwrap_err();
   assert!(dec_err.is_decode());
   assert!(!dec_err.to_string().is_empty());
   match dec_err {
-    HttpClientError::Decode(grvtcurl::proto::DecodeError::Api(api)) => {
-      assert_eq!(api.code(), ErrorCode::UNAUTHENTICATED);
+    HttpClientError::Decode(failed) => {
+      assert_eq!(failed.response().status(), StatusCode::UNAUTHORIZED);
+      match failed.error() {
+        grvtcurl::proto::DecodeError::Api(api) => {
+          assert_eq!(api.code(), ErrorCode::UNAUTHENTICATED);
+        }
+        other => panic!("expected DecodeError::Api, got {other:?}"),
+      }
     }
-    other => panic!("expected Decode(Api), got {other:?}"),
+    other => panic!("expected Decode(FailedResponse), got {other:?}"),
   }
 
   let cancel_op = CancelOrder::new(
     CancelOrderRequest::new(SubAccountId::new(1)).with_order_id(OrderId::from("0x1")),
   );
-  assert!(sync_client.execute(&cancel_op).unwrap().ack());
+  assert!(sync_client.execute(&cancel_op).unwrap().into_body().ack());
 
   // Encode error (empty api_key / bad cancel op).
   assert!(
@@ -498,7 +507,8 @@ fn http_clients_sync_async_accessors_sessions_codecs_and_errors() {
   // login_api_key ok, HTTP 401 API error, missing header error, login_wallet ok & encode error.
   let logged = sync_client
     .login_api_key(ApiKeyLoginRequest::new("my-key"))
-    .unwrap();
+    .unwrap()
+    .into_body();
   assert_eq!(logged.gravity_cookie(), "new-sync-tok");
   assert!(
     sync_client
@@ -526,7 +536,10 @@ fn http_clients_sync_async_accessors_sessions_codecs_and_errors() {
     EvmAddress::try_new("0x1111111111111111111111111111111111111111").unwrap(),
     sample_sig(28),
   );
-  let wcreds = sync_client.login_wallet(ok_wallet.clone()).unwrap();
+  let wcreds = sync_client
+    .login_wallet(ok_wallet.clone())
+    .unwrap()
+    .into_body();
   assert_eq!(wcreds.gravity_cookie(), "wallet-sync-tok");
 
   // Transport error + Options error via invalid cookie header in send_encoded.
@@ -570,7 +583,8 @@ fn http_clients_sync_async_accessors_sessions_codecs_and_errors() {
   );
   async_client.set_session(creds);
   let c2 = block_on(async_client.execute_with_codec(&GetCurrencies, &DefaultJsonCodec::default()))
-    .unwrap();
+    .unwrap()
+    .into_body();
   assert_eq!(c2.len(), 1);
   assert!(
     block_on(async_client.execute(&GetCurrencies))
@@ -582,9 +596,13 @@ fn http_clients_sync_async_accessors_sessions_codecs_and_errors() {
       .unwrap_err()
       .is_decode()
   );
-  let a1 = block_on(async_client.login_api_key(ApiKeyLoginRequest::new("async-key"))).unwrap();
+  let a1 = block_on(async_client.login_api_key(ApiKeyLoginRequest::new("async-key")))
+    .unwrap()
+    .into_body();
   assert_eq!(a1.gravity_cookie(), "async-api-tok");
-  let a2 = block_on(async_client.login_wallet(ok_wallet)).unwrap();
+  let a2 = block_on(async_client.login_wallet(ok_wallet))
+    .unwrap()
+    .into_body();
   assert_eq!(a2.gravity_cookie(), "async-wal-tok");
   let inner_async = async_client.into_transport();
   assert_eq!(inner_async.requests.lock().unwrap().len(), 5);

@@ -17,15 +17,18 @@ use grvtcurl_proto::{
 #[cfg(feature = "serde")]
 use grvtcurl_types::rest::auth::{ApiKeyLoginRequest, WalletLoginRequest};
 use grvtcurl_types::{TimestampMs, rest::auth::SessionCredentials};
+pub use tidecurl_transport::FailedResponse;
 #[cfg(any(feature = "ureq", feature = "reqwest"))]
 use tidecurl_transport::HttpClientOptions;
 #[cfg(feature = "reqwest")]
 use tidecurl_transport::ReqwestTransport;
 #[cfg(feature = "ureq")]
 use tidecurl_transport::UreqTransport;
+#[cfg(feature = "serde")]
+use tidecurl_transport::http_types::Response;
 use tidecurl_transport::{
   AsyncHttpTransport, HttpOptionsError, RawHttpRequest, RawHttpResponse, SyncHttpTransport,
-  http_types::header::CONTENT_TYPE,
+  http_types::{HeaderMap, header::CONTENT_TYPE},
 };
 use vitrina::View;
 
@@ -63,9 +66,10 @@ pub enum HttpClientError<E> {
   #[error("HTTP transport failed: {0}")]
   Transport(#[source] E),
 
-  /// Decoding the HTTP response status, headers, or body failed.
+  /// Decoding the HTTP response status, headers, or body failed, retaining the full
+  /// [`RawHttpResponse`] inside [`FailedResponse`].
   #[error("failed to decode GRVT HTTP response: {0}")]
-  Decode(#[from] DecodeError),
+  Decode(#[from] FailedResponse<DecodeError>),
 }
 
 /// Converts a protocol-layer [`EncodedRequest`] into a wire-ready [`RawHttpRequest`] targeting
@@ -99,24 +103,22 @@ pub fn build_raw_request(
   Ok(raw)
 }
 
-/// Extracts [`SessionCredentials`] (`gravity` cookie + `X-Grvt-Account-Id` + expiry) from a raw
-/// Edge login HTTP response using [`parse_session_headers`].
+/// Extracts [`SessionCredentials`] (`gravity` cookie + `X-Grvt-Account-Id` + expiry) from Edge
+/// login HTTP response headers using [`parse_session_headers`].
 pub fn parse_session_response(
-  response: &RawHttpResponse,
+  headers: &HeaderMap,
   now: TimestampMs,
 ) -> Result<SessionCredentials, DecodeError> {
-  let iter = response
-    .headers()
+  let iter = headers
     .iter()
     .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str(), v)));
   parse_session_headers(iter, now, DEFAULT_SESSION_TTL_MS)
 }
 
 /// Parses GRVT rate-limit headers (`Retry-After`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`)
-/// from a raw HTTP response into [`GrvtResponseHeaders`].
-pub fn parse_rate_limit_headers(response: &RawHttpResponse) -> GrvtResponseHeaders {
-  let iter = response
-    .headers()
+/// from HTTP response headers into [`GrvtResponseHeaders`].
+pub fn parse_rate_limit_headers(headers: &HeaderMap) -> GrvtResponseHeaders {
+  let iter = headers
     .iter()
     .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str(), v)));
   GrvtResponseHeaders::parse(iter)
@@ -265,7 +267,8 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     self.transport.send(raw).map_err(HttpClientError::Transport)
   }
 
-  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using the default JSON codec.
+  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using the default JSON codec,
+  /// returning the full HTTP [`Response`] carrying [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -274,11 +277,12 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   pub fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self.execute_with_codec(operation, &DefaultJsonCodec::default())
   }
 
-  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using a custom [`JsonCodec`].
+  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using a custom [`JsonCodec`],
+  /// returning the full HTTP [`Response`] carrying [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -288,15 +292,15 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode(codec)?;
     let response = self.send_encoded(&encoded)?;
-    Ok(operation.decode(response.status_code(), response.body(), codec)?)
+    Ok(response.decode_with(|raw| operation.decode(raw.status_code(), raw.body(), codec))?)
   }
 
   /// Authenticates against `POST /auth/api_key/login` on `edge.grvt.io`, parses the returned
   /// `Set-Cookie: gravity=...` and `X-Grvt-Account-Id` headers, updates this client's session
-  /// tracker, and returns the resulting [`SessionCredentials`].
+  /// tracker, and returns the full HTTP [`Response`] carrying the resulting [`SessionCredentials`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -305,13 +309,13 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   pub fn login_api_key(
     &mut self,
     request: ApiKeyLoginRequest,
-  ) -> Result<SessionCredentials, HttpClientError<T::Error>> {
+  ) -> Result<Response<SessionCredentials>, HttpClientError<T::Error>> {
     self.execute_login(&ApiKeyLogin::new(request))
   }
 
   /// Authenticates against `POST /auth/wallet/login` on `edge.grvt.io`, parses the returned
   /// `Set-Cookie: gravity=...` and `X-Grvt-Account-Id` headers, updates this client's session
-  /// tracker, and returns the resulting [`SessionCredentials`].
+  /// tracker, and returns the full HTTP [`Response`] carrying the resulting [`SessionCredentials`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -320,7 +324,7 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   pub fn login_wallet(
     &mut self,
     request: WalletLoginRequest,
-  ) -> Result<SessionCredentials, HttpClientError<T::Error>> {
+  ) -> Result<Response<SessionCredentials>, HttpClientError<T::Error>> {
     self.execute_login(&WalletLogin::new(request))
   }
 
@@ -328,14 +332,16 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   fn execute_login<Op: HttpOperation>(
     &mut self,
     operation: &Op,
-  ) -> Result<SessionCredentials, HttpClientError<T::Error>> {
+  ) -> Result<Response<SessionCredentials>, HttpClientError<T::Error>> {
     let codec = DefaultJsonCodec::default();
     let encoded = operation.encode(&codec)?;
     let response = self.send_encoded(&encoded)?;
-    let _ = operation.decode(response.status_code(), response.body(), &codec)?;
-    let creds = parse_session_response(&response, system_time_ms())?;
-    self.session.update(creds.clone());
-    Ok(creds)
+    let decoded = response.decode_with(|raw| {
+      let _ = operation.decode(raw.status_code(), raw.body(), &codec)?;
+      parse_session_response(raw.headers(), system_time_ms())
+    })?;
+    self.session.update(decoded.body().clone());
+    Ok(decoded)
   }
 }
 
@@ -487,7 +493,8 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   }
 
   /// Encodes, transmits asynchronously, and decodes a typed [`HttpOperation`] using the default
-  /// JSON codec.
+  /// JSON codec, returning the full HTTP [`Response`] carrying
+  /// [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -496,14 +503,15 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   pub async fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self
       .execute_with_codec(operation, &DefaultJsonCodec::default())
       .await
   }
 
   /// Encodes, transmits asynchronously, and decodes a typed [`HttpOperation`] using a custom
-  /// [`JsonCodec`].
+  /// [`JsonCodec`], returning the full HTTP [`Response`] carrying
+  /// [`Op::Response`](HttpOperation::Response).
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -513,15 +521,16 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode(codec)?;
     let response = self.send_encoded(&encoded).await?;
-    Ok(operation.decode(response.status_code(), response.body(), codec)?)
+    Ok(response.decode_with(|raw| operation.decode(raw.status_code(), raw.body(), codec))?)
   }
 
   /// Authenticates asynchronously against `POST /auth/api_key/login` on `edge.grvt.io`, parses the
   /// returned `Set-Cookie: gravity=...` and `X-Grvt-Account-Id` headers, updates this client's
-  /// session tracker, and returns the resulting [`SessionCredentials`].
+  /// session tracker, and returns the full HTTP [`Response`] carrying the resulting
+  /// [`SessionCredentials`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -530,13 +539,14 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   pub async fn login_api_key(
     &mut self,
     request: ApiKeyLoginRequest,
-  ) -> Result<SessionCredentials, HttpClientError<T::Error>> {
+  ) -> Result<Response<SessionCredentials>, HttpClientError<T::Error>> {
     self.execute_login(&ApiKeyLogin::new(request)).await
   }
 
   /// Authenticates asynchronously against `POST /auth/wallet/login` on `edge.grvt.io`, parses the
   /// returned `Set-Cookie: gravity=...` and `X-Grvt-Account-Id` headers, updates this client's
-  /// session tracker, and returns the resulting [`SessionCredentials`].
+  /// session tracker, and returns the full HTTP [`Response`] carrying the resulting
+  /// [`SessionCredentials`].
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -545,7 +555,7 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   pub async fn login_wallet(
     &mut self,
     request: WalletLoginRequest,
-  ) -> Result<SessionCredentials, HttpClientError<T::Error>> {
+  ) -> Result<Response<SessionCredentials>, HttpClientError<T::Error>> {
     self.execute_login(&WalletLogin::new(request)).await
   }
 
@@ -553,14 +563,16 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   async fn execute_login<Op: HttpOperation>(
     &mut self,
     operation: &Op,
-  ) -> Result<SessionCredentials, HttpClientError<T::Error>> {
+  ) -> Result<Response<SessionCredentials>, HttpClientError<T::Error>> {
     let codec = DefaultJsonCodec::default();
     let encoded = operation.encode(&codec)?;
     let response = self.send_encoded(&encoded).await?;
-    let _ = operation.decode(response.status_code(), response.body(), &codec)?;
-    let creds = parse_session_response(&response, system_time_ms())?;
-    self.session.update(creds.clone());
-    Ok(creds)
+    let decoded = response.decode_with(|raw| {
+      let _ = operation.decode(raw.status_code(), raw.body(), &codec)?;
+      parse_session_response(raw.headers(), system_time_ms())
+    })?;
+    self.session.update(decoded.body().clone());
+    Ok(decoded)
   }
 }
 

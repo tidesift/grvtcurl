@@ -9,6 +9,13 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### Changed
+
+- **Breaking (`grvtcurl::http`):** preserve the full HTTP response (status, version, headers, and raw body on failure) across typed HTTP calls:
+  - `HttpClientError::Decode` now wraps `FailedResponse<DecodeError>` (re-exported at `grvtcurl::FailedResponse` and `grvtcurl::http::FailedResponse`); bare `DecodeError` no longer converts into `HttpClientError`.
+  - `SyncHttpClient` and `AsyncHttpClient` methods `execute`, `execute_with_codec`, `login_api_key`, and `login_wallet` now return `Result<http::Response<T>, HttpClientError<E>>` (`.into_body()` yields the decoded value) and decode exclusively through `RawHttpResponse::decode_with` (including login session header extraction). `send_encoded` is unchanged.
+  - `parse_rate_limit_headers` and `parse_session_response` now accept `&http::HeaderMap` so they work on `http::Response::headers()`, `FailedResponse::response().headers()`, and `RawHttpResponse::headers()` alike.
+
 ### Added
 
 - Initialize the three-crate `grvtcurl` workspace (`grvtcurl-types`, `grvtcurl-proto`, `grvtcurl`) and CI workflows.

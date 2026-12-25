@@ -17,13 +17,16 @@ mod transport_tests {
   use std::{collections::VecDeque, sync::Mutex};
 
   use grvtcurl_proto::{
-    EndpointOptions, Environment, HttpMethod, WsEvent,
+    DecodeError, EndpointOptions, Environment, HttpMethod, WsEvent,
     http::{market::GetCurrencies, trading::CancelOrder},
-    network::{COOKIE_HEADER, SET_COOKIE_HEADER, X_GRVT_ACCOUNT_ID_HEADER},
+    network::{
+      COOKIE_HEADER, RETRY_AFTER_HEADER, SET_COOKIE_HEADER, X_GRVT_ACCOUNT_ID_HEADER,
+      X_RATELIMIT_REMAINING_HEADER, X_RATELIMIT_RESET_HEADER,
+    },
   };
   use grvtcurl_types::{
-    AccountId, EvmAddress, HexBytes32, InstrumentName, Nonce, OrderId, SubAccountId, TimestampMs,
-    TimestampNs,
+    AccountId, ErrorCode, EvmAddress, HexBytes32, InstrumentName, Nonce, OrderId, SubAccountId,
+    TimestampMs, TimestampNs,
     rest::{
       auth::{ApiKeyLoginRequest, SessionCredentials, WalletLoginRequest},
       trading::{CancelOrderRequest, Signature},
@@ -38,7 +41,8 @@ mod transport_tests {
   };
 
   use crate::{
-    http::{AsyncHttpClient, SyncHttpClient},
+    FailedResponse,
+    http::{AsyncHttpClient, HttpClientError, SyncHttpClient, parse_rate_limit_headers},
     ws::{AsyncWsClient, SyncWsClient, WsClientOptions, WsEndpoint},
   };
 
@@ -163,7 +167,7 @@ mod transport_tests {
     ]);
     let mut client = SyncHttpClient::official(Environment::Mainnet, mock);
 
-    let currencies = client.execute(&GetCurrencies).unwrap();
+    let currencies = client.execute(&GetCurrencies).unwrap().into_body();
     assert_eq!(currencies.len(), 1);
     assert_eq!(currencies[0].symbol().as_str(), "USDT");
 
@@ -176,11 +180,12 @@ mod transport_tests {
     // Edge API key login stores session credentials and enables Trade Data requests.
     let creds = client
       .login_api_key(ApiKeyLoginRequest::new("grvt-api-secret"))
-      .unwrap();
+      .unwrap()
+      .into_body();
     assert_eq!(creds.gravity_cookie(), "secret-gravity-jwt");
     assert_eq!(creds.account_id().as_str(), "acc_main_001");
 
-    let ack = client.execute(&cancel_op).unwrap();
+    let ack = client.execute(&cancel_op).unwrap().into_body();
     assert!(ack.ack());
 
     // Public Market Data request after login still must NOT leak the gravity cookie.
@@ -240,9 +245,16 @@ mod transport_tests {
       EvmAddress::try_new("0x1111111111111111111111111111111111111111").unwrap(),
       sample_sig(27),
     );
-    let async_creds = block_on(async_client.login_wallet(wallet_req)).unwrap();
+    let async_creds = block_on(async_client.login_wallet(wallet_req))
+      .unwrap()
+      .into_body();
     assert_eq!(async_creds.account_id().as_str(), "acc_async_02");
-    assert!(block_on(async_client.execute(&cancel_op)).unwrap().ack());
+    assert!(
+      block_on(async_client.execute(&cancel_op))
+        .unwrap()
+        .into_body()
+        .ack()
+    );
 
     let async_reqs = async_client.transport().take_requests();
     assert_eq!(async_reqs.len(), 2);
@@ -257,6 +269,361 @@ mod transport_tests {
     let async_cookie = async_reqs[1].headers().get(COOKIE_HEADER).unwrap();
     assert!(async_cookie.is_sensitive());
     assert!(!format!("{:?}", async_reqs[1]).contains("async-jwt-secret"));
+  }
+
+  fn raw_response_with_headers(
+    status: StatusCode,
+    headers: &[(&'static str, &str)],
+    body: &[u8],
+  ) -> RawHttpResponse {
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+      map.append(
+        HeaderName::from_static(name),
+        HeaderValue::from_str(value).unwrap(),
+      );
+    }
+    RawHttpResponse::new(status, Version::HTTP_11, map, body.to_vec())
+  }
+
+  fn unwrap_decode_failure<E: fmt::Debug>(err: HttpClientError<E>) -> FailedResponse<DecodeError> {
+    match err {
+      HttpClientError::Decode(failed) => failed,
+      other => panic!("expected HttpClientError::Decode, got {other:?}"),
+    }
+  }
+
+  fn sample_full_answer_responses() -> Vec<Result<RawHttpResponse, MockErr>> {
+    let rate_limit_body = br#"{"code":1006,"message":"rate limit exceeded","status":429}"#;
+    let challenge_html = b"<html><body>Challenge required</body></html>";
+    let ok_html = b"<!doctype html><html><body>Access verification</body></html>";
+    let forbidden_html = b"<html><title>403 Forbidden</title></html>";
+    let currencies_body = br#"{"result":[{"id":3,"symbol":"USDT","balance_decimals":6,"quantity_multiplier":"1000000"}]}"#;
+
+    vec![
+      // 1. 429 with Retry-After + GRVT rate-limit headers + GRVT ApiError body.
+      Ok(raw_response_with_headers(
+        StatusCode::TOO_MANY_REQUESTS,
+        &[
+          (RETRY_AFTER_HEADER, "15"),
+          (X_RATELIMIT_REMAINING_HEADER, "0"),
+          (X_RATELIMIT_RESET_HEADER, "60"),
+        ],
+        rate_limit_body,
+      )),
+      // 2. 202 with HTML firewall challenge page.
+      Ok(raw_response_with_headers(
+        StatusCode::ACCEPTED,
+        &[
+          ("content-type", "text/html; charset=utf-8"),
+          ("x-waf-action", "challenge"),
+        ],
+        challenge_html,
+      )),
+      // 3. 200 with HTML page.
+      Ok(raw_response_with_headers(
+        StatusCode::OK,
+        &[("content-type", "text/html"), ("x-proxy-block", "yes")],
+        ok_html,
+      )),
+      // 4. 403 with HTML page.
+      Ok(raw_response_with_headers(
+        StatusCode::FORBIDDEN,
+        &[("content-type", "text/html"), ("x-waf-block", "forbidden")],
+        forbidden_html,
+      )),
+      // 5. 200 success with GRVT rate-limit headers.
+      Ok(raw_response_with_headers(
+        StatusCode::OK,
+        &[
+          (X_RATELIMIT_REMAINING_HEADER, "1495"),
+          (X_RATELIMIT_RESET_HEADER, "42"),
+        ],
+        currencies_body,
+      )),
+      // 6. 200 login success with Set-Cookie, X-Grvt-Account-Id, and GRVT rate-limit headers.
+      Ok(raw_response_with_headers(
+        StatusCode::OK,
+        &[
+          (
+            SET_COOKIE_HEADER,
+            "gravity=login-jwt-ok; Path=/; HttpOnly; Max-Age=3600",
+          ),
+          (X_GRVT_ACCOUNT_ID_HEADER, "acc_login_ok"),
+          (X_RATELIMIT_REMAINING_HEADER, "99"),
+          (X_RATELIMIT_RESET_HEADER, "30"),
+        ],
+        br#"{"location":""}"#,
+      )),
+      // 7. 200 login failure (Set-Cookie present, X-Grvt-Account-Id missing) — preserves full
+      //    response while redacting set-cookie in Debug.
+      Ok(raw_response_with_headers(
+        StatusCode::OK,
+        &[
+          (
+            SET_COOKIE_HEADER,
+            "gravity=leaked-cookie-secret; Path=/; HttpOnly",
+          ),
+          ("x-edge-trace", "trace-missing-account"),
+        ],
+        br#"{"location":""}"#,
+      )),
+      // 8. 429 login failure with Retry-After + GRVT ApiError body.
+      Ok(raw_response_with_headers(
+        StatusCode::TOO_MANY_REQUESTS,
+        &[
+          (RETRY_AFTER_HEADER, "25"),
+          (X_RATELIMIT_REMAINING_HEADER, "0"),
+        ],
+        rate_limit_body,
+      )),
+    ]
+  }
+
+  fn assert_rate_limited_failure(failed: FailedResponse<DecodeError>, expected_delay_secs: u64) {
+    let _: &crate::http::FailedResponse<DecodeError> = &failed;
+    let _: &crate::transport::FailedResponse<DecodeError> = &failed;
+
+    assert_eq!(failed.response().status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+      failed.response().retry_after(),
+      Some(Duration::from_secs(expected_delay_secs))
+    );
+    let rl = parse_rate_limit_headers(failed.response().headers());
+    assert_eq!(
+      rl.retry_after(),
+      Some(Duration::from_secs(expected_delay_secs))
+    );
+    assert_eq!(rl.ratelimit_remaining(), Some(0));
+
+    match failed.error() {
+      DecodeError::Api(api) => {
+        assert_eq!(api.code(), ErrorCode::RATE_LIMITED);
+        assert!(api.is_rate_limit());
+        assert_eq!(api.message(), "rate limit exceeded");
+      }
+      other => panic!("expected DecodeError::Api, got {other:?}"),
+    }
+
+    let (err, raw) = failed.into_parts();
+    assert!(err.is_api());
+    assert_eq!(raw.status(), StatusCode::TOO_MANY_REQUESTS);
+  }
+
+  #[test]
+  fn sync_http_client_keeps_full_response_on_success_and_failure() {
+    let mut client = SyncHttpClient::official(
+      Environment::Mainnet,
+      MockHttp::new(sample_full_answer_responses()),
+    );
+
+    // 1. 429 with Retry-After + GRVT ApiError body: status, delay, and error code from one value.
+    let failed_429 = unwrap_decode_failure(client.execute(&GetCurrencies).unwrap_err());
+    assert_eq!(
+      parse_rate_limit_headers(failed_429.response().headers()).ratelimit_reset_secs(),
+      Some(60)
+    );
+    assert_rate_limited_failure(failed_429, 15);
+
+    // 2. 202 with HTML challenge page.
+    let failed_202 = unwrap_decode_failure(client.execute(&GetCurrencies).unwrap_err());
+    assert!(failed_202.error().is_json());
+    assert_eq!(failed_202.response().status(), StatusCode::ACCEPTED);
+    assert_eq!(
+      failed_202.response().headers().get("x-waf-action").unwrap(),
+      "challenge"
+    );
+    assert_eq!(
+      failed_202.response().body(),
+      b"<html><body>Challenge required</body></html>"
+    );
+
+    // 3. 200 with HTML page.
+    let failed_200 = unwrap_decode_failure(client.execute(&GetCurrencies).unwrap_err());
+    assert!(failed_200.error().is_json());
+    assert_eq!(failed_200.response().status(), StatusCode::OK);
+    assert_eq!(
+      failed_200
+        .response()
+        .headers()
+        .get("x-proxy-block")
+        .unwrap(),
+      "yes"
+    );
+    assert_eq!(
+      failed_200.response().body(),
+      b"<!doctype html><html><body>Access verification</body></html>"
+    );
+
+    // 4. 403 with HTML page.
+    let failed_403 = unwrap_decode_failure(client.execute(&GetCurrencies).unwrap_err());
+    assert!(failed_403.error().is_http_status());
+    assert_eq!(failed_403.response().status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+      failed_403.response().headers().get("x-waf-block").unwrap(),
+      "forbidden"
+    );
+    assert_eq!(
+      failed_403.response().body(),
+      b"<html><title>403 Forbidden</title></html>"
+    );
+
+    // 5. Success with GRVT rate-limit headers: value and headers are both present.
+    let ok_resp = client.execute(&GetCurrencies).unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(ok_resp.version(), Version::HTTP_11);
+    let ok_rl = parse_rate_limit_headers(ok_resp.headers());
+    assert_eq!(ok_rl.ratelimit_remaining(), Some(1495));
+    assert_eq!(ok_rl.ratelimit_reset_secs(), Some(42));
+    assert_eq!(ok_rl.retry_after(), None);
+    let currencies = ok_resp.into_body();
+    assert_eq!(currencies.len(), 1);
+    assert_eq!(currencies[0].symbol().as_str(), "USDT");
+
+    // 6. Login extracts session via decode_with and keeps status + response headers.
+    let login_resp = client
+      .login_api_key(ApiKeyLoginRequest::new("api-key-ok"))
+      .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let login_rl = parse_rate_limit_headers(login_resp.headers());
+    assert_eq!(login_rl.ratelimit_remaining(), Some(99));
+    assert_eq!(login_rl.ratelimit_reset_secs(), Some(30));
+    let creds = login_resp.into_body();
+    assert_eq!(creds.gravity_cookie(), "login-jwt-ok");
+    assert_eq!(creds.account_id().as_str(), "acc_login_ok");
+    assert_eq!(client.session().credentials(), Some(&creds));
+
+    // 7. Failed login preserves full response while redacting set-cookie in Debug.
+    let failed_login = unwrap_decode_failure(
+      client
+        .login_api_key(ApiKeyLoginRequest::new("api-key-missing-acct"))
+        .unwrap_err(),
+    );
+    assert!(failed_login.error().is_missing_session_header());
+    assert_eq!(failed_login.response().status(), StatusCode::OK);
+    assert_eq!(
+      failed_login
+        .response()
+        .headers()
+        .get("x-edge-trace")
+        .unwrap(),
+      "trace-missing-account"
+    );
+    assert!(!format!("{failed_login:?}").contains("leaked-cookie-secret"));
+
+    // 8. 429 login failure preserves Retry-After + GRVT error code without clobbering session.
+    let failed_login_429 = unwrap_decode_failure(
+      client
+        .login_api_key(ApiKeyLoginRequest::new("api-key-rate-limited"))
+        .unwrap_err(),
+    );
+    assert_rate_limited_failure(failed_login_429, 25);
+    assert_eq!(client.session().credentials(), Some(&creds));
+  }
+
+  #[test]
+  fn async_http_client_keeps_full_response_on_success_and_failure() {
+    let mut client = AsyncHttpClient::official(
+      Environment::Mainnet,
+      MockHttp::new(sample_full_answer_responses()),
+    );
+
+    // 1. 429 with Retry-After + GRVT ApiError body.
+    let failed_429 = unwrap_decode_failure(block_on(client.execute(&GetCurrencies)).unwrap_err());
+    assert_eq!(
+      parse_rate_limit_headers(failed_429.response().headers()).ratelimit_reset_secs(),
+      Some(60)
+    );
+    assert_rate_limited_failure(failed_429, 15);
+
+    // 2. 202 with HTML challenge page.
+    let failed_202 = unwrap_decode_failure(block_on(client.execute(&GetCurrencies)).unwrap_err());
+    assert!(failed_202.error().is_json());
+    assert_eq!(failed_202.response().status(), StatusCode::ACCEPTED);
+    assert_eq!(
+      failed_202.response().headers().get("x-waf-action").unwrap(),
+      "challenge"
+    );
+    assert_eq!(
+      failed_202.response().body(),
+      b"<html><body>Challenge required</body></html>"
+    );
+
+    // 3. 200 with HTML page.
+    let failed_200 = unwrap_decode_failure(block_on(client.execute(&GetCurrencies)).unwrap_err());
+    assert!(failed_200.error().is_json());
+    assert_eq!(failed_200.response().status(), StatusCode::OK);
+    assert_eq!(
+      failed_200
+        .response()
+        .headers()
+        .get("x-proxy-block")
+        .unwrap(),
+      "yes"
+    );
+    assert_eq!(
+      failed_200.response().body(),
+      b"<!doctype html><html><body>Access verification</body></html>"
+    );
+
+    // 4. 403 with HTML page.
+    let failed_403 = unwrap_decode_failure(block_on(client.execute(&GetCurrencies)).unwrap_err());
+    assert!(failed_403.error().is_http_status());
+    assert_eq!(failed_403.response().status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+      failed_403.response().headers().get("x-waf-block").unwrap(),
+      "forbidden"
+    );
+    assert_eq!(
+      failed_403.response().body(),
+      b"<html><title>403 Forbidden</title></html>"
+    );
+
+    // 5. Success with GRVT rate-limit headers.
+    let ok_resp = block_on(client.execute(&GetCurrencies)).unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(ok_resp.version(), Version::HTTP_11);
+    let ok_rl = parse_rate_limit_headers(ok_resp.headers());
+    assert_eq!(ok_rl.ratelimit_remaining(), Some(1495));
+    assert_eq!(ok_rl.ratelimit_reset_secs(), Some(42));
+    assert_eq!(ok_rl.retry_after(), None);
+    let currencies = ok_resp.into_body();
+    assert_eq!(currencies.len(), 1);
+    assert_eq!(currencies[0].symbol().as_str(), "USDT");
+
+    // 6. Async login extracts session via decode_with and keeps status + response headers.
+    let login_resp = block_on(client.login_api_key(ApiKeyLoginRequest::new("api-key-ok"))).unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let login_rl = parse_rate_limit_headers(login_resp.headers());
+    assert_eq!(login_rl.ratelimit_remaining(), Some(99));
+    assert_eq!(login_rl.ratelimit_reset_secs(), Some(30));
+    let creds = login_resp.into_body();
+    assert_eq!(creds.gravity_cookie(), "login-jwt-ok");
+    assert_eq!(creds.account_id().as_str(), "acc_login_ok");
+    assert_eq!(client.session().credentials(), Some(&creds));
+
+    // 7. Failed async login preserves full response while redacting set-cookie in Debug.
+    let failed_login = unwrap_decode_failure(
+      block_on(client.login_api_key(ApiKeyLoginRequest::new("api-key-missing-acct"))).unwrap_err(),
+    );
+    assert!(failed_login.error().is_missing_session_header());
+    assert_eq!(failed_login.response().status(), StatusCode::OK);
+    assert_eq!(
+      failed_login
+        .response()
+        .headers()
+        .get("x-edge-trace")
+        .unwrap(),
+      "trace-missing-account"
+    );
+    assert!(!format!("{failed_login:?}").contains("leaked-cookie-secret"));
+
+    // 8. 429 async login failure preserves Retry-After + GRVT error code without clobbering session.
+    let failed_login_429 = unwrap_decode_failure(
+      block_on(client.login_api_key(ApiKeyLoginRequest::new("api-key-rate-limited"))).unwrap_err(),
+    );
+    assert_rate_limited_failure(failed_login_429, 25);
+    assert_eq!(client.session().credentials(), Some(&creds));
   }
 
   #[derive(Debug)]

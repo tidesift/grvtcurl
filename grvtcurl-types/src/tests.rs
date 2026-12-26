@@ -2,7 +2,7 @@ use core::{mem::size_of, str::FromStr, time::Duration};
 use std::string::ToString;
 
 use crate::{
-  CurrencyId, Decimal, Empty, Environment, ErrorCode, InvalidBuilderFeeError,
+  CurrencyId, DayOfWeek, Decimal, Empty, Environment, ErrorCode, InvalidBuilderFeeError,
   InvalidEvmAddressError, InvalidHexError, InvalidSignatureRecoveryError, KlineInterval, KlineType,
   Nonce, ParseEnumError, SequenceNumber, SubAccountId, ThinVec, TimeInForce, TimestampMs,
   TimestampNs, TriggerBy, TriggerType, Utf8Bytes, Venue, WsMethod, WsStream,
@@ -302,10 +302,12 @@ fn core_decimal_ids_error_codes_and_closed_enum_coverage() {
   assert_eq!(Nonce::from_str("7").unwrap(), nonce);
   assert!(Nonce::from_str("nope").is_err());
 
-  let cid = CurrencyId::from(3_u8);
-  assert_eq!(u8::from(cid), 3_u8);
+  let cid = CurrencyId::from(3_u32);
+  assert_eq!(u32::from(cid), 3_u32);
   assert_eq!(cid.to_string(), "3");
   assert_eq!(CurrencyId::from_str("3").unwrap(), CurrencyId::USDT);
+  assert_eq!(CurrencyId::new(256).get(), 256);
+  assert_eq!(CurrencyId::from_str("65535").unwrap().get(), 65_535);
 
   let sub = SubAccountId::from(42_u64);
   assert_eq!(u64::from(sub), 42_u64);
@@ -423,6 +425,20 @@ fn core_decimal_ids_error_codes_and_closed_enum_coverage() {
     assert_eq!(stream.is_snapshot_stream(), snap);
   }
   assert!(WsStream::from_str("v1.unknown").is_err());
+
+  for (wire, day) in [
+    ("MONDAY", DayOfWeek::Monday),
+    ("TUESDAY", DayOfWeek::Tuesday),
+    ("WEDNESDAY", DayOfWeek::Wednesday),
+    ("THURSDAY", DayOfWeek::Thursday),
+    ("FRIDAY", DayOfWeek::Friday),
+    ("SATURDAY", DayOfWeek::Saturday),
+    ("SUNDAY", DayOfWeek::Sunday),
+  ] {
+    assert_eq!(DayOfWeek::from_str(wire).unwrap(), day);
+    assert_eq!(day.as_str(), wire);
+  }
+  assert!(DayOfWeek::from_str("FUNDAY").is_err());
 }
 
 #[cfg(feature = "serde")]
@@ -554,8 +570,8 @@ mod alloc_tests {
   use super::*;
   use crate::{
     AccountId, AssetClass, ClientOrderId, CurrencySymbol, Cursor, DepositStatus, EvmAddress,
-    HexBytes32, InstrumentHash, InstrumentName, InstrumentStatus, Kind, MarginType, MarketSession,
-    NonZeroAddress, OrderRejectReason, OrderStatus, PaginatedResult, ResultEnvelope,
+    FundingType, HexBytes32, InstrumentHash, InstrumentName, InstrumentStatus, Kind, MarginType,
+    MarketSession, NonZeroAddress, OrderRejectReason, OrderStatus, PaginatedResult, ResultEnvelope,
     SettlementPeriod, TransferType, VaultId, WithdrawalStatus,
     rest::{
       auth::{ApiKeyLoginRequest, SessionCredentials},
@@ -877,6 +893,7 @@ mod alloc_tests {
       ("FUTURE", Kind::Future),
       ("CALL", Kind::Call),
       ("PUT", Kind::Put),
+      ("SPOT_SWAP", Kind::SpotSwap),
       ("STABLE_PERP", Kind::StablePerp),
     ] {
       assert_eq!(Kind::from(wire), val);
@@ -916,9 +933,15 @@ mod alloc_tests {
       ("CRYPTO", AssetClass::Crypto),
       ("COMMODITY", AssetClass::Commodity),
       ("EQUITY", AssetClass::Equity),
+      ("FX", AssetClass::Fx),
       ("FOREX", AssetClass::Forex),
       ("INDEX", AssetClass::Index),
       ("RATES", AssetClass::Rates),
+      ("EQUITY_NASDAQ", AssetClass::EquityNasdaq),
+      ("EQUITY_NYSE", AssetClass::EquityNyse),
+      ("EQUITY_KRX", AssetClass::EquityKrx),
+      ("COMMODITY_CME", AssetClass::CommodityCme),
+      ("PRE_IPO", AssetClass::PreIpo),
     ] {
       assert_eq!(AssetClass::from(wire), val);
       assert_eq!(val.as_str(), wire);
@@ -928,8 +951,10 @@ mod alloc_tests {
     for (wire, val) in [
       ("ACTIVE", InstrumentStatus::Active),
       ("PRE_OPEN", InstrumentStatus::PreOpen),
+      ("PENDING", InstrumentStatus::Pending),
       ("POST_ONLY", InstrumentStatus::PostOnly),
       ("REDUCE_ONLY", InstrumentStatus::ReduceOnly),
+      ("MAINTENANCE", InstrumentStatus::Maintenance),
       ("HALTED", InstrumentStatus::Halted),
       ("CLOSED", InstrumentStatus::Closed),
       ("DELISTED", InstrumentStatus::Delisted),
@@ -943,8 +968,10 @@ mod alloc_tests {
     for (wire, val) in [
       ("REGULAR", MarketSession::Regular),
       ("PRE_MARKET", MarketSession::PreMarket),
+      ("AFTER_MARKET", MarketSession::AfterMarket),
       ("AFTER_HOURS", MarketSession::AfterHours),
       ("OVERNIGHT", MarketSession::Overnight),
+      ("CLOSE", MarketSession::Close),
       ("CLOSED", MarketSession::Closed),
       ("CONTINUOUS", MarketSession::Continuous),
     ] {
@@ -952,6 +979,10 @@ mod alloc_tests {
       assert_eq!(val.as_str(), wire);
     }
     assert_eq!(MarketSession::from("EXOTIC").as_str(), "EXOTIC");
+
+    assert_eq!(FundingType::from("REGULAR"), FundingType::Regular);
+    assert_eq!(FundingType::Regular.as_str(), "REGULAR");
+    assert_eq!(FundingType::from("EXOTIC").as_str(), "EXOTIC");
 
     for (wire, val) in [
       ("PENDING", OrderStatus::Pending),
@@ -1222,7 +1253,7 @@ mod serde_alloc_tests {
     assert_eq!(insts.result()[0].kind(), &Kind::Perpetual);
     assert_eq!(
       insts.result()[0].settlement_period(),
-      &SettlementPeriod::Perpetual
+      Some(&SettlementPeriod::Perpetual)
     );
     assert_eq!(insts.result()[1].base_decimals(), -3);
     assert_eq!(insts.result()[1].asset_class(), Some(&AssetClass::Equity));

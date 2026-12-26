@@ -58,12 +58,12 @@ pub use decimal::Decimal;
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use enums::{
-  AssetClass, DepositStatus, InstrumentStatus, Kind, MarginType, MarketSession, OrderRejectReason,
-  OrderStatus, SettlementPeriod, TransferType, WithdrawalStatus,
+  AssetClass, DepositStatus, FundingType, InstrumentStatus, Kind, MarginType, MarketSession,
+  OrderRejectReason, OrderStatus, SettlementPeriod, TransferType, WithdrawalStatus,
 };
 pub use enums::{
-  Environment, KlineInterval, KlineType, TimeInForce, TriggerBy, TriggerType, Venue, WsMethod,
-  WsStream,
+  DayOfWeek, Environment, KlineInterval, KlineType, TimeInForce, TriggerBy, TriggerType, Venue,
+  WsMethod, WsStream,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]

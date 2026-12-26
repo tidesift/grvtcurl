@@ -653,7 +653,60 @@ impl WsStream {
 
 closed_str_enum_impls!(WsStream, ParseEnumError);
 
-/// Derivative instrument kind (`"PERPETUAL"`, `"FUTURE"`, `"CALL"`, `"PUT"`, `"STABLE_PERP"`).
+/// Day of the week used by GRVT instrument schedules (for example, `Instrument::triple_swap_day`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy, as_str(attrs(inline)), display, is(attrs(inline)))]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum DayOfWeek {
+  /// Monday (`"MONDAY"`).
+  #[view(str = "MONDAY")]
+  #[cfg_attr(feature = "serde", serde(rename = "MONDAY"))]
+  Monday,
+  /// Tuesday (`"TUESDAY"`).
+  #[view(str = "TUESDAY")]
+  #[cfg_attr(feature = "serde", serde(rename = "TUESDAY"))]
+  Tuesday,
+  /// Wednesday (`"WEDNESDAY"`).
+  #[view(str = "WEDNESDAY")]
+  #[cfg_attr(feature = "serde", serde(rename = "WEDNESDAY"))]
+  Wednesday,
+  /// Thursday (`"THURSDAY"`).
+  #[view(str = "THURSDAY")]
+  #[cfg_attr(feature = "serde", serde(rename = "THURSDAY"))]
+  Thursday,
+  /// Friday (`"FRIDAY"`).
+  #[view(str = "FRIDAY")]
+  #[cfg_attr(feature = "serde", serde(rename = "FRIDAY"))]
+  Friday,
+  /// Saturday (`"SATURDAY"`).
+  #[view(str = "SATURDAY")]
+  #[cfg_attr(feature = "serde", serde(rename = "SATURDAY"))]
+  Saturday,
+  /// Sunday (`"SUNDAY"`).
+  #[view(str = "SUNDAY")]
+  #[cfg_attr(feature = "serde", serde(rename = "SUNDAY"))]
+  Sunday,
+}
+
+impl DayOfWeek {
+  fn from_str_inner(s: &str) -> Result<Self, ParseEnumError> {
+    match s {
+      "MONDAY" => Ok(Self::Monday),
+      "TUESDAY" => Ok(Self::Tuesday),
+      "WEDNESDAY" => Ok(Self::Wednesday),
+      "THURSDAY" => Ok(Self::Thursday),
+      "FRIDAY" => Ok(Self::Friday),
+      "SATURDAY" => Ok(Self::Saturday),
+      "SUNDAY" => Ok(Self::Sunday),
+      _ => Err(ParseEnumError::new("DayOfWeek")),
+    }
+  }
+}
+
+closed_str_enum_impls!(DayOfWeek, ParseEnumError);
+
+/// Derivative or spot instrument kind (`"PERPETUAL"`, `"FUTURE"`, `"CALL"`, `"PUT"`,
+/// `"SPOT_SWAP"`, `"STABLE_PERP"`).
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -668,7 +721,9 @@ pub enum Kind {
   Call,
   /// Put option (`"PUT"`).
   Put,
-  /// Stablecoin-margined perpetual (`"STABLE_PERP"`).
+  /// Spot swap instrument (`"SPOT_SWAP"`).
+  SpotSwap,
+  /// Stable-funding perpetual (`"STABLE_PERP"`).
   StablePerp,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
@@ -684,6 +739,7 @@ impl Kind {
       Self::Future => "FUTURE",
       Self::Call => "CALL",
       Self::Put => "PUT",
+      Self::SpotSwap => "SPOT_SWAP",
       Self::StablePerp => "STABLE_PERP",
       Self::Other(s) => s.as_str(),
     }
@@ -695,6 +751,7 @@ impl Kind {
       "FUTURE" => Some(Self::Future),
       "CALL" => Some(Self::Call),
       "PUT" => Some(Self::Put),
+      "SPOT_SWAP" => Some(Self::SpotSwap),
       "STABLE_PERP" => Some(Self::StablePerp),
       _ => None,
     }
@@ -755,7 +812,9 @@ impl SettlementPeriod {
 #[cfg(any(feature = "std", feature = "alloc"))]
 open_str_enum_impls!(SettlementPeriod, "a settlement period string");
 
-/// Underlying asset class (`"CRYPTO"`, `"COMMODITY"`, `"EQUITY"`, `"FOREX"`, `"INDEX"`, `"RATES"`).
+/// Underlying asset class (`"CRYPTO"`, `"COMMODITY"`, `"EQUITY"`, `"FX"`, `"FOREX"`, `"INDEX"`,
+/// `"RATES"`, `"EQUITY_NASDAQ"`, `"EQUITY_NYSE"`, `"EQUITY_KRX"`, `"COMMODITY_CME"`,
+/// `"PRE_IPO"`).
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -768,12 +827,24 @@ pub enum AssetClass {
   Commodity,
   /// RWA equity underlying (`"EQUITY"`).
   Equity,
+  /// Foreign exchange currency pair (`"FX"`).
+  Fx,
   /// Foreign exchange underlying (`"FOREX"`).
   Forex,
   /// Equity or macro index underlying (`"INDEX"`).
   Index,
   /// Interest rate underlying (`"RATES"`).
   Rates,
+  /// NASDAQ-listed equity underlying (`"EQUITY_NASDAQ"`).
+  EquityNasdaq,
+  /// NYSE / NYSE Arca-listed equity or ETF underlying (`"EQUITY_NYSE"`).
+  EquityNyse,
+  /// Korea Exchange (KRX)-listed equity underlying (`"EQUITY_KRX"`).
+  EquityKrx,
+  /// CME-traded commodity underlying (`"COMMODITY_CME"`).
+  CommodityCme,
+  /// Pre-IPO equity underlying (`"PRE_IPO"`).
+  PreIpo,
   /// Unrecognized wire value (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -787,9 +858,15 @@ impl AssetClass {
       Self::Crypto => "CRYPTO",
       Self::Commodity => "COMMODITY",
       Self::Equity => "EQUITY",
+      Self::Fx => "FX",
       Self::Forex => "FOREX",
       Self::Index => "INDEX",
       Self::Rates => "RATES",
+      Self::EquityNasdaq => "EQUITY_NASDAQ",
+      Self::EquityNyse => "EQUITY_NYSE",
+      Self::EquityKrx => "EQUITY_KRX",
+      Self::CommodityCme => "COMMODITY_CME",
+      Self::PreIpo => "PRE_IPO",
       Self::Other(s) => s.as_str(),
     }
   }
@@ -799,9 +876,15 @@ impl AssetClass {
       "CRYPTO" => Some(Self::Crypto),
       "COMMODITY" => Some(Self::Commodity),
       "EQUITY" => Some(Self::Equity),
+      "FX" => Some(Self::Fx),
       "FOREX" => Some(Self::Forex),
       "INDEX" => Some(Self::Index),
       "RATES" => Some(Self::Rates),
+      "EQUITY_NASDAQ" => Some(Self::EquityNasdaq),
+      "EQUITY_NYSE" => Some(Self::EquityNyse),
+      "EQUITY_KRX" => Some(Self::EquityKrx),
+      "COMMODITY_CME" => Some(Self::CommodityCme),
+      "PRE_IPO" => Some(Self::PreIpo),
       _ => None,
     }
   }
@@ -821,10 +904,14 @@ pub enum InstrumentStatus {
   Active,
   /// Scheduled pre-open state (`"PRE_OPEN"`).
   PreOpen,
+  /// Created but not yet open for trading (`"PENDING"`).
+  Pending,
   /// Post-only maker orders allowed (`"POST_ONLY"`).
   PostOnly,
   /// Only position-reducing orders allowed (`"REDUCE_ONLY"`).
   ReduceOnly,
+  /// Temporarily paused for scheduled maintenance (`"MAINTENANCE"`).
+  Maintenance,
   /// Temporarily halted (`"HALTED"`).
   Halted,
   /// Closed outside market session (`"CLOSED"`).
@@ -845,8 +932,10 @@ impl InstrumentStatus {
     match self {
       Self::Active => "ACTIVE",
       Self::PreOpen => "PRE_OPEN",
+      Self::Pending => "PENDING",
       Self::PostOnly => "POST_ONLY",
       Self::ReduceOnly => "REDUCE_ONLY",
+      Self::Maintenance => "MAINTENANCE",
       Self::Halted => "HALTED",
       Self::Closed => "CLOSED",
       Self::Delisted => "DELISTED",
@@ -859,8 +948,10 @@ impl InstrumentStatus {
     match s {
       "ACTIVE" => Some(Self::Active),
       "PRE_OPEN" => Some(Self::PreOpen),
+      "PENDING" => Some(Self::Pending),
       "POST_ONLY" => Some(Self::PostOnly),
       "REDUCE_ONLY" => Some(Self::ReduceOnly),
+      "MAINTENANCE" => Some(Self::Maintenance),
       "HALTED" => Some(Self::Halted),
       "CLOSED" => Some(Self::Closed),
       "DELISTED" => Some(Self::Delisted),
@@ -874,7 +965,7 @@ impl InstrumentStatus {
 open_str_enum_impls!(InstrumentStatus, "an instrument status string");
 
 /// Market trading session emitted on `Ticker` and RWA instruments (`"REGULAR"`, `"PRE_MARKET"`,
-/// `"AFTER_HOURS"`, `"OVERNIGHT"`, `"CLOSED"`, `"CONTINUOUS"`).
+/// `"AFTER_MARKET"`, `"AFTER_HOURS"`, `"OVERNIGHT"`, `"CLOSE"`, `"CLOSED"`, `"CONTINUOUS"`).
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
@@ -885,10 +976,14 @@ pub enum MarketSession {
   Regular,
   /// Pre-market session (`"PRE_MARKET"`).
   PreMarket,
+  /// Extended after-market session (`"AFTER_MARKET"`).
+  AfterMarket,
   /// After-hours session (`"AFTER_HOURS"`).
   AfterHours,
   /// Overnight session (`"OVERNIGHT"`).
   Overnight,
+  /// Market closed outside trading window (`"CLOSE"`).
+  Close,
   /// Market closed (`"CLOSED"`).
   Closed,
   /// Continuous 24/7 session (`"CONTINUOUS"`).
@@ -905,8 +1000,10 @@ impl MarketSession {
     match self {
       Self::Regular => "REGULAR",
       Self::PreMarket => "PRE_MARKET",
+      Self::AfterMarket => "AFTER_MARKET",
       Self::AfterHours => "AFTER_HOURS",
       Self::Overnight => "OVERNIGHT",
+      Self::Close => "CLOSE",
       Self::Closed => "CLOSED",
       Self::Continuous => "CONTINUOUS",
       Self::Other(s) => s.as_str(),
@@ -917,8 +1014,10 @@ impl MarketSession {
     match s {
       "REGULAR" => Some(Self::Regular),
       "PRE_MARKET" => Some(Self::PreMarket),
+      "AFTER_MARKET" => Some(Self::AfterMarket),
       "AFTER_HOURS" => Some(Self::AfterHours),
       "OVERNIGHT" => Some(Self::Overnight),
+      "CLOSE" => Some(Self::Close),
       "CLOSED" => Some(Self::Closed),
       "CONTINUOUS" => Some(Self::Continuous),
       _ => None,
@@ -928,6 +1027,41 @@ impl MarketSession {
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 open_str_enum_impls!(MarketSession, "a market session string");
+
+/// Funding settlement classification emitted on `FundingRate` (`"REGULAR"`).
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
+#[view(is(attrs(inline)), unwrap(attrs(inline)), try_unwrap(attrs(inline)))]
+#[non_exhaustive]
+pub enum FundingType {
+  /// Standard periodic perpetual funding settlement (`"REGULAR"`).
+  Regular,
+  /// Unrecognized wire value (rejected under `strict-serde`).
+  Other(Utf8Bytes),
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl FundingType {
+  /// Returns the wire-format string representation.
+  #[inline]
+  pub fn as_str(&self) -> &str {
+    match self {
+      Self::Regular => "REGULAR",
+      Self::Other(s) => s.as_str(),
+    }
+  }
+
+  fn from_known_str(s: &str) -> Option<Self> {
+    match s {
+      "REGULAR" => Some(Self::Regular),
+      _ => None,
+    }
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+open_str_enum_impls!(FundingType, "a funding type string");
 
 /// Order execution lifecycle status (`"PENDING"`, `"OPEN"`, `"FILLED"`, `"REJECTED"`, `"CANCELLED"`).
 #[cfg(any(feature = "std", feature = "alloc"))]

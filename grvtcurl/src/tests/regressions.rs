@@ -314,7 +314,10 @@ fn decimal_strings_are_exact_and_do_not_delete_book_levels() {
   assert!(codec().decode_slice::<Decimal>(b"1").is_err());
   let exact = codec().decode_slice::<Decimal>(br#""1.2300""#).unwrap();
   assert_eq!(exact.scale(), 4);
-  assert_eq!(codec().encode_vec(&exact).unwrap().as_slice(), br#""1.2300""#);
+  assert_eq!(
+    codec().encode_vec(&exact).unwrap().as_slice(),
+    br#""1.2300""#
+  );
 
   let mut state = L2BookState::new(InstrumentName::from("BTC_USDT_Perp"));
   state.apply_snapshot(&book("BTC_USDT_Perp", "100", "2"), SequenceNumber::new(10));

@@ -264,7 +264,10 @@ impl Sub for Decimal {
 
 #[cfg(feature = "serde")]
 const _: () = {
-  use serde::{Deserialize, Deserializer, Serialize, Serializer};
+  use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{Error, Visitor},
+  };
 
   impl Serialize for Decimal {
     #[inline]
@@ -282,7 +285,21 @@ const _: () = {
     where
       D: Deserializer<'de>,
     {
-      rust_decimal::serde::str::deserialize(deserializer).map(Self)
+      struct ExactDecimal;
+
+      impl Visitor<'_> for ExactDecimal {
+        type Value = Decimal;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+          formatter.write_str("an exactly representable decimal string")
+        }
+
+        fn visit_str<E: Error>(self, value: &str) -> Result<Decimal, E> {
+          Decimal::from_str_exact(value).map_err(E::custom)
+        }
+      }
+
+      deserializer.deserialize_str(ExactDecimal)
     }
   }
 };

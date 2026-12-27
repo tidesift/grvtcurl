@@ -242,6 +242,34 @@ pub struct OrderMetadata {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   broker: Option<Utf8Bytes>,
+  /// Maximum allowed slippage in basis points for an immediate-or-cancel order.
+  #[view(default(value = None), skip(get, with))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  slippage_bps: Option<u32>,
+  /// Whether the order is routed as an ECN quote.
+  #[view(default(value = None), skip(get, with))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  is_ecn: Option<bool>,
+  /// Request-for-quote identifier.
+  #[view(default(value = None), skip(get, with))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  rfq_id: Option<Utf8Bytes>,
+  /// Whether the quote is private.
+  #[view(default(value = None), skip(get, with))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  is_private: Option<bool>,
 }
 
 /// Matching-engine runtime state of an [`Order`] (also delivered inside `v1.state` pushes).
@@ -630,6 +658,10 @@ pub struct OrderHistoryRequest {
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct AckResponse {
   /// Whether the server accepted the request.
+  #[cfg_attr(
+    feature = "serde",
+    serde(deserialize_with = "crate::utils::serde::bool_or_string")
+  )]
   ack: bool,
 }
 

@@ -63,6 +63,10 @@ pub struct TransferRequest {
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct TransferResponse {
   /// Whether the transfer request was accepted.
+  #[cfg_attr(
+    feature = "serde",
+    serde(deserialize_with = "crate::utils::serde::bool_or_string")
+  )]
   ack: bool,
   /// Assigned ledger transaction identifier, if returned.
   #[view(get(const = false))]
@@ -310,6 +314,10 @@ pub struct WithdrawalRequest {
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct WithdrawalResponse {
   /// Whether the withdrawal request was accepted.
+  #[cfg_attr(
+    feature = "serde",
+    serde(deserialize_with = "crate::utils::serde::bool_or_string")
+  )]
   ack: bool,
 }
 

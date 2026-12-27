@@ -50,20 +50,10 @@ impl StreamSubscription {
   }
 }
 
-fn selector_primary(stream: WsStream, selector: &str) -> &str {
-  match stream {
-    WsStream::Order
-    | WsStream::OrderState
-    | WsStream::Cancel
-    | WsStream::Position
-    | WsStream::Fill => selector
-      .split_once('-')
-      .map_or(selector, |(primary, _)| primary),
-    WsStream::Transfer | WsStream::Deposit | WsStream::Withdrawal => selector,
-    _ => selector
-      .split_once('@')
-      .map_or(selector, |(primary, _)| primary),
-  }
+fn selector_primary(selector: &str) -> &str {
+  selector
+    .split_once('@')
+    .map_or(selector, |(primary, _)| primary)
 }
 
 /// Configuration for [`WsSession`].
@@ -300,20 +290,18 @@ impl WsSession {
     let mut added = Vec::new();
     for selector in selectors {
       let sub = StreamSubscription::from_selector(stream, &selector);
-      let primary = selector_primary(stream, sub.selector());
+      let primary = selector_primary(sub.selector());
       let replaced: Vec<_> = self
         .subscriptions
         .desired()
         .iter()
         .filter(|old| {
-          old.stream() == stream
-            && *old != &sub
-            && selector_primary(stream, old.selector()) == primary
+          old.stream() == stream && *old != &sub && selector_primary(old.selector()) == primary
         })
         .cloned()
         .collect();
       if !replaced.is_empty() {
-        added.retain(|old: &Utf8Bytes| selector_primary(stream, old.as_str()) != primary);
+        added.retain(|old: &Utf8Bytes| selector_primary(old.as_str()) != primary);
         for old in replaced {
           self.subscriptions.remove_desired(&old);
           self.sequences.remove(&old);

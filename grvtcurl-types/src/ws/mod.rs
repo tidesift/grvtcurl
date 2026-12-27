@@ -25,6 +25,27 @@ use crate::{
   },
 };
 
+#[cfg(feature = "serde")]
+fn deserialize_trade_result<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+  D: serde::Deserializer<'de>,
+  T: Deserialize<'de>,
+{
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum DirectOrWrapped<T> {
+    Direct(T),
+    Wrapped(crate::ResultEnvelope<T>),
+  }
+
+  Ok(
+    Option::<DirectOrWrapped<T>>::deserialize(deserializer)?.map(|result| match result {
+      DirectOrWrapped::Direct(value) => value,
+      DirectOrWrapped::Wrapped(envelope) => envelope.into_result(),
+    }),
+  )
+}
+
 /// JSON-RPC 2.0 request / response correlation identifier (`u64`).
 ///
 /// Serializes canonically as a JSON unsigned integer (`1`) and deserializes both unsigned integers
@@ -688,7 +709,11 @@ pub struct WsJsonRpcResponse<T> {
   #[view(get(by = as_ref))]
   #[cfg_attr(
     feature = "serde",
-    serde(default, skip_serializing_if = "Option::is_none")
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      deserialize_with = "deserialize_trade_result"
+    )
   )]
   result: Option<T>,
   /// Structured error object on failure.

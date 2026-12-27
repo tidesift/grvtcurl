@@ -451,36 +451,28 @@ impl<T: SyncWsTransport> SyncWsClient<T> {
   pub fn flush_outbound(&mut self) -> Result<usize, WsClientError<T::Error>> {
     let mut sent = 0;
     while let Some(action) = self.session.poll_outbound() {
-      match action {
-        WsOutbound::SendText(text) => {
-          self
-            .transport
-            .send_frame(WsFrame::Text(text.as_str().to_owned()))
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
+      let result = match action {
+        WsOutbound::SendText(text) => self
+          .transport
+          .send_frame(WsFrame::Text(text.as_str().to_owned())),
         WsOutbound::SendPing => {
           self.awaiting_pong_since_ms = Some(elapsed_ms(self.started_at));
-          self
-            .transport
-            .send_frame(WsFrame::Ping(Vec::new()))
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
+          self.transport.send_frame(WsFrame::Ping(Vec::new()))
         }
-        WsOutbound::SendPong(payload) => {
-          self
-            .transport
-            .send_frame(WsFrame::Pong(payload))
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
+        WsOutbound::SendPong(payload) => self.transport.send_frame(WsFrame::Pong(payload)),
         WsOutbound::Reconnect => {
           self.session.on_disconnected();
           self.awaiting_pong_since_ms = None;
           return Err(WsClientError::HeartbeatTimeout);
         }
-        _ => {}
+        _ => continue,
+      };
+      if let Err(error) = result {
+        self.session.on_disconnected();
+        self.awaiting_pong_since_ms = None;
+        return Err(WsClientError::Transport(error));
       }
+      sent += 1;
     }
     Ok(sent)
   }
@@ -750,39 +742,31 @@ impl<T: AsyncWsTransport> AsyncWsClient<T> {
   pub async fn flush_outbound(&mut self) -> Result<usize, WsClientError<T::Error>> {
     let mut sent = 0;
     while let Some(action) = self.session.poll_outbound() {
-      match action {
+      let result = match action {
         WsOutbound::SendText(text) => {
           self
             .transport
             .send_frame(WsFrame::Text(text.as_str().to_owned()))
             .await
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
         }
         WsOutbound::SendPing => {
           self.awaiting_pong_since_ms = Some(elapsed_ms(self.started_at));
-          self
-            .transport
-            .send_frame(WsFrame::Ping(Vec::new()))
-            .await
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
+          self.transport.send_frame(WsFrame::Ping(Vec::new())).await
         }
-        WsOutbound::SendPong(payload) => {
-          self
-            .transport
-            .send_frame(WsFrame::Pong(payload))
-            .await
-            .map_err(WsClientError::Transport)?;
-          sent += 1;
-        }
+        WsOutbound::SendPong(payload) => self.transport.send_frame(WsFrame::Pong(payload)).await,
         WsOutbound::Reconnect => {
           self.session.on_disconnected();
           self.awaiting_pong_since_ms = None;
           return Err(WsClientError::HeartbeatTimeout);
         }
-        _ => {}
+        _ => continue,
+      };
+      if let Err(error) = result {
+        self.session.on_disconnected();
+        self.awaiting_pong_since_ms = None;
+        return Err(WsClientError::Transport(error));
       }
+      sent += 1;
     }
     Ok(sent)
   }

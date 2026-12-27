@@ -623,6 +623,10 @@ pub struct InitialLeverageResult {
   /// Instrument symbol.
   instrument: InstrumentName,
   /// Active initial leverage setting.
+  #[cfg_attr(
+    feature = "serde",
+    serde(rename = "leverage", alias = "initial_leverage")
+  )]
   initial_leverage: Decimal,
   /// Minimum allowed leverage on this instrument.
   #[cfg_attr(
@@ -636,6 +640,13 @@ pub struct InitialLeverageResult {
     serde(default, skip_serializing_if = "Option::is_none")
   )]
   max_leverage: Option<Decimal>,
+  /// Margin mode returned with the leverage settings.
+  #[view(skip(get))]
+  #[cfg_attr(
+    feature = "serde",
+    serde(default, skip_serializing_if = "Option::is_none")
+  )]
+  margin_type: Option<Utf8Bytes>,
 }
 
 /// Request body for `POST /full/v1/set_initial_leverage`.
@@ -659,5 +670,9 @@ pub struct SetInitialLeverageRequest {
 #[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
 pub struct SetInitialLeverageResponse {
   /// Whether the leverage update succeeded.
+  #[cfg_attr(
+    feature = "serde",
+    serde(deserialize_with = "crate::utils::serde::bool_or_string")
+  )]
   success: bool,
 }

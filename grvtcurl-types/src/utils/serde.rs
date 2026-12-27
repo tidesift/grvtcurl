@@ -11,6 +11,32 @@ use serde::{
 
 use crate::ids::TimestampMs;
 
+pub(crate) fn bool_or_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+  struct BoolOrString;
+
+  impl Visitor<'_> for BoolOrString {
+    type Value = bool;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      formatter.write_str("a boolean or the string `true` or `false`")
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<bool, E> {
+      Ok(value)
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<bool, E> {
+      match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(E::custom("expected `true` or `false`")),
+      }
+    }
+  }
+
+  deserializer.deserialize_any(BoolOrString)
+}
+
 fn parse_u64_str<E: Error>(value: &str) -> Result<u64, E> {
   value.parse::<u64>().map_err(|_| {
     E::custom(format_args!(

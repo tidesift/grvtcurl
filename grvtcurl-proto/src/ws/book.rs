@@ -87,6 +87,9 @@ impl L2BookState {
 
   /// Replaces the local book with a full snapshot (`POST /full/v1/book` or `v1.book.s`).
   pub fn apply_snapshot(&mut self, snapshot: &OrderBook, sequence: SequenceNumber) {
+    if snapshot.instrument() != &self.instrument {
+      return;
+    }
     self.book.replace_snapshot(
       snapshot.bids().iter().map(|lvl| (lvl.price(), lvl.size())),
       snapshot.asks().iter().map(|lvl| (lvl.price(), lvl.size())),
@@ -102,6 +105,9 @@ impl L2BookState {
     sequence: SequenceNumber,
     prev_sequence: Option<SequenceNumber>,
   ) -> BookApplyOutcome {
+    if delta.instrument() != &self.instrument {
+      return BookApplyOutcome::IgnoredOther;
+    }
     if sequence.is_snapshot() {
       self.apply_snapshot(delta, sequence);
       return BookApplyOutcome::AppliedSnapshot;

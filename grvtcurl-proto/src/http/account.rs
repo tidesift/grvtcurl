@@ -2,7 +2,7 @@
 //! leverage/risk configuration REST operations (`https://trades.grvt.io/full/v1/*`).
 
 use grvtcurl_types::{
-  Empty, PaginatedResult, ThinVec, Utf8Bytes,
+  Empty, PaginatedResult, ResultEnvelope, ThinVec, Utf8Bytes,
   rest::account::{
     AggregatedAccountSummary, Fill, FillHistoryRequest, FundingAccountSummary, FundingPayment,
     FundingPaymentHistoryRequest, GetAllInitialLeverageRequest, InitialLeverageResult, Position,
@@ -11,13 +11,15 @@ use grvtcurl_types::{
     SubAccountSummaryRequest,
   },
 };
-use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec};
+use serde::Deserialize;
+use tidecurl_utils::{EncodedBody, HttpMethod, JsonCodec, http::is_success_status};
 use vitrina::View;
 
 use crate::{
   error::{DecodeError, EncodeError},
   http::operation::{
-    AuthRequirement, EncodedRequest, HttpOperation, decode_grvt_paginated, decode_grvt_result,
+    AuthRequirement, EncodedRequest, HttpOperation, decode_grvt_error, decode_grvt_paginated,
+    decode_grvt_result,
   },
   network::EndpointHost,
 };
@@ -295,6 +297,13 @@ impl HttpOperation for SetDeriskMmRatio {
   }
 }
 
+#[derive(Deserialize)]
+#[cfg_attr(feature = "strict-serde", serde(deny_unknown_fields))]
+struct InitialLeverageEnvelope {
+  #[serde(alias = "result")]
+  results: ThinVec<InitialLeverageResult>,
+}
+
 /// `POST /full/v1/get_all_initial_leverage` — fetches configured initial leverage settings across
 /// all instruments for a sub-account.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, View)]
@@ -326,8 +335,19 @@ impl HttpOperation for GetAllInitialLeverage {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_grvt_result(status, body, codec)
+    if !is_success_status(status) {
+      return Err(decode_grvt_error(status, body, codec));
+    }
+    let envelope: InitialLeverageEnvelope = codec.decode_slice(body)?;
+    Ok(envelope.results)
   }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SetInitialLeverageEnvelope {
+  Direct(SetInitialLeverageResponse),
+  Wrapped(ResultEnvelope<SetInitialLeverageResponse>),
 }
 
 /// `POST /full/v1/set_initial_leverage` — updates initial leverage for a sub-account and
@@ -366,6 +386,12 @@ impl HttpOperation for SetInitialLeverage {
     body: &[u8],
     codec: &C,
   ) -> Result<Self::Response, DecodeError> {
-    decode_grvt_result(status, body, codec)
+    if !is_success_status(status) {
+      return Err(decode_grvt_error(status, body, codec));
+    }
+    match codec.decode_slice(body)? {
+      SetInitialLeverageEnvelope::Direct(response) => Ok(response),
+      SetInitialLeverageEnvelope::Wrapped(envelope) => Ok(envelope.into_result()),
+    }
   }
 }

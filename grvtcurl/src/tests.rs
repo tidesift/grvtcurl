@@ -6,6 +6,9 @@ fn version_is_non_empty() {
 }
 
 #[cfg(all(feature = "std", feature = "transport", feature = "serde"))]
+mod regressions;
+
+#[cfg(all(feature = "std", feature = "transport", feature = "serde"))]
 mod transport_tests {
   use core::{
     fmt,

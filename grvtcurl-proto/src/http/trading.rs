@@ -19,6 +19,38 @@ use crate::{
   network::{EndpointHost, MAX_CANCEL_TTL_MS},
 };
 
+pub(crate) fn validate_create_order(request: &CreateOrderRequest) -> Result<(), EncodeError> {
+  let order = request.order();
+  if order.legs().is_empty() {
+    return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "order requires at least one leg",
+    )));
+  }
+  order.signature().validate_recovery_id()?;
+  if order.has_builder() && order.builder_fee_spec().is_none() {
+    return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "nonzero builder requires a valid builder fee",
+    )));
+  }
+  Ok(())
+}
+
+pub(crate) fn validate_cancel_order(request: &CancelOrderRequest) -> Result<(), EncodeError> {
+  if request.order_id().is_none() && request.client_order_id().is_none() {
+    return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "order_id or client_order_id is required",
+    )));
+  }
+  if let Some(ttl) = request.time_to_live_ms()
+    && ttl > MAX_CANCEL_TTL_MS
+  {
+    return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
+      "time_to_live_ms must not exceed 5000 ms",
+    )));
+  }
+  Ok(())
+}
+
 /// `POST /full/v1/create_order` — submits an EIP-712 signed single-leg or multi-leg GRVT order.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, View)]
 #[view(new(const, attrs(inline)), get(const, attrs(inline)))]
@@ -31,13 +63,7 @@ impl HttpOperation for CreateOrder {
   type Response = Order;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
-    let order = self.request.order();
-    if order.legs().is_empty() {
-      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-        "order requires at least one leg",
-      )));
-    }
-    order.signature().validate_recovery_id()?;
+    validate_create_order(&self.request)?;
     let body = codec.encode_vec(&self.request)?;
     Ok(EncodedRequest::new(
       EndpointHost::TradesRest,
@@ -72,18 +98,7 @@ impl HttpOperation for CancelOrder {
   type Response = AckResponse;
 
   fn encode<C: JsonCodec>(&self, codec: &C) -> Result<EncodedRequest, EncodeError> {
-    if self.request.order_id().is_none() && self.request.client_order_id().is_none() {
-      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-        "order_id or client_order_id is required",
-      )));
-    }
-    if let Some(ttl) = self.request.time_to_live_ms()
-      && ttl > MAX_CANCEL_TTL_MS
-    {
-      return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
-        "time_to_live_ms must not exceed 5000 ms",
-      )));
-    }
+    validate_cancel_order(&self.request)?;
     let body = codec.encode_vec(&self.request)?;
     Ok(EncodedRequest::new(
       EndpointHost::TradesRest,
@@ -92,7 +107,7 @@ impl HttpOperation for CancelOrder {
       EncodedBody::Json(body),
       AuthRequirement::CookieSession,
       1,
-      true,
+      self.request.client_order_id().is_none(),
     ))
   }
 
@@ -126,7 +141,7 @@ impl HttpOperation for CancelAllOrders {
       EncodedBody::Json(body),
       AuthRequirement::CookieSession,
       1,
-      true,
+      false,
     ))
   }
 
@@ -160,7 +175,7 @@ impl HttpOperation for CancelOnDisconnect {
       EncodedBody::Json(body),
       AuthRequirement::CookieSession,
       1,
-      true,
+      false,
     ))
   }
 

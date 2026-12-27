@@ -77,9 +77,11 @@ impl HttpOperation for SubmitVaultAction {
           false,
         )
       }
-      VaultRequest::RedeemCancel(req) => {
-        (codec.encode_vec(req)?, AuthRequirement::CookieSession, true)
-      }
+      VaultRequest::RedeemCancel(req) => (
+        codec.encode_vec(req)?,
+        AuthRequirement::CookieSession,
+        false,
+      ),
       _ => {
         return Err(EncodeError::InvalidParameter(Utf8Bytes::from_static(
           "unsupported vault action variant",

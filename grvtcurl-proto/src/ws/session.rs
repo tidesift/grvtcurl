@@ -23,7 +23,10 @@ use tidecurl_utils::{
 };
 use vitrina::View;
 
-use crate::error::{DecodeError, EncodeError, WsProtocolError};
+use crate::{
+  error::{DecodeError, EncodeError, WsProtocolError},
+  http::trading::{validate_cancel_order, validate_create_order},
+};
 
 /// Registered `(stream, rendered_selector)` subscription key tracked by [`WsSession`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
@@ -44,6 +47,22 @@ impl StreamSubscription {
       stream,
       selector: selector.to_utf8_bytes(),
     }
+  }
+}
+
+fn selector_primary(stream: WsStream, selector: &str) -> &str {
+  match stream {
+    WsStream::Order
+    | WsStream::OrderState
+    | WsStream::Cancel
+    | WsStream::Position
+    | WsStream::Fill => selector
+      .split_once('-')
+      .map_or(selector, |(primary, _)| primary),
+    WsStream::Transfer | WsStream::Deposit | WsStream::Withdrawal => selector,
+    _ => selector
+      .split_once('@')
+      .map_or(selector, |(primary, _)| primary),
   }
 }
 
@@ -263,6 +282,7 @@ impl WsSession {
   /// Notifies the session that the WebSocket transport disconnected.
   pub fn on_disconnected(&mut self) {
     self.connected = false;
+    self.outbound.clear();
     self.subscriptions.on_disconnected();
     self.sequences.clear();
     self.pending_methods.clear();
@@ -280,6 +300,25 @@ impl WsSession {
     let mut added = Vec::new();
     for selector in selectors {
       let sub = StreamSubscription::from_selector(stream, &selector);
+      let primary = selector_primary(stream, sub.selector());
+      let replaced: Vec<_> = self
+        .subscriptions
+        .desired()
+        .iter()
+        .filter(|old| {
+          old.stream() == stream
+            && *old != &sub
+            && selector_primary(stream, old.selector()) == primary
+        })
+        .cloned()
+        .collect();
+      if !replaced.is_empty() {
+        added.retain(|old: &Utf8Bytes| selector_primary(stream, old.as_str()) != primary);
+        for old in replaced {
+          self.subscriptions.remove_desired(&old);
+          self.sequences.remove(&old);
+        }
+      }
       if self.subscriptions.add_desired(sub.clone()) {
         added.push(Utf8Bytes::copy_from_str(sub.selector()));
       }
@@ -328,11 +367,7 @@ impl WsSession {
     request: CreateOrderRequest,
     codec: &C,
   ) -> Result<WsJsonRpcId, WsProtocolError> {
-    request
-      .order()
-      .signature()
-      .validate_recovery_id()
-      .map_err(EncodeError::from)?;
+    validate_create_order(&request)?;
     let id = self.alloc_id();
     let rpc = WsJsonRpcRequest::create_order(id, request);
     self.enqueue_rpc(&rpc, codec)?;
@@ -346,6 +381,7 @@ impl WsSession {
     request: CancelOrderRequest,
     codec: &C,
   ) -> Result<WsJsonRpcId, WsProtocolError> {
+    validate_cancel_order(&request)?;
     let id = self.alloc_id();
     let rpc = WsJsonRpcRequest::cancel_order(id, request);
     self.enqueue_rpc(&rpc, codec)?;

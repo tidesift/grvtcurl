@@ -31,7 +31,7 @@ use grvtcurl_types::{
     transfer::{TransferResponse, WithdrawalResponse},
     vault::{VaultRedeemCancelRequest, VaultRequest},
   },
-  ws::{WsBookSnapshotSelector, WsRateSelector, WsSelector, WsStream},
+  ws::{WsBookSnapshotSelector, WsRateSelector, WsSelector, WsStream, WsSubAccountSelector},
 };
 use tidecurl_transport::{
   AsyncWsConnector, AsyncWsTransport, BoxWsFuture, ResolvedWsConnectOptions, SyncWsConnector,
@@ -569,6 +569,55 @@ fn disconnected_and_batched_selector_replacements_are_deduplicated_by_stream() {
       .iter()
       .any(|f| f.contains("v1.book.d") && f.contains("BTC_USDT_Perp@500"))
   );
+  assert!(session.poll_outbound().is_none());
+}
+
+#[test]
+fn private_instrument_selectors_replay_together_while_public_depth_is_replaced() {
+  let mut session = connected();
+  let private = |instrument| {
+    WsSelector::SubAccount(
+      WsSubAccountSelector::new(SubAccountId::new(7))
+        .with_instrument(InstrumentName::from(instrument)),
+    )
+  };
+  session
+    .subscribe(
+      WsStream::Order,
+      [private("BTC_USDT_Perp"), private("ETH_USDT_Perp")],
+      &codec(),
+    )
+    .unwrap();
+  let first_private = outbound_text(&mut session);
+  assert!(first_private.contains("7-BTC_USDT_Perp"));
+  assert!(first_private.contains("7-ETH_USDT_Perp"));
+
+  session
+    .subscribe(
+      WsStream::BookSnapshot,
+      [selector("BTC_USDT_Perp", 50), selector("BTC_USDT_Perp", 10)],
+      &codec(),
+    )
+    .unwrap();
+  let first_book = outbound_text(&mut session);
+  assert!(first_book.contains("BTC_USDT_Perp@500-10"));
+  assert!(!first_book.contains("BTC_USDT_Perp@500-50"));
+
+  session.on_disconnected();
+  session.on_connected(1, &codec()).unwrap();
+  let replay = [outbound_text(&mut session), outbound_text(&mut session)];
+  let private = replay
+    .iter()
+    .find(|frame| frame.contains("v1.order"))
+    .unwrap();
+  assert!(private.contains("7-BTC_USDT_Perp"));
+  assert!(private.contains("7-ETH_USDT_Perp"));
+  let book = replay
+    .iter()
+    .find(|frame| frame.contains("v1.book.s"))
+    .unwrap();
+  assert!(book.contains("BTC_USDT_Perp@500-10"));
+  assert!(!book.contains("BTC_USDT_Perp@500-50"));
   assert!(session.poll_outbound().is_none());
 }
 
